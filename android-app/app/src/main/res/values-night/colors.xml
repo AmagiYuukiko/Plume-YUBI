@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  设计 token · 颜色（暗色方案）
+  键名与 values/colors.xml 完全一致；页面/卡片/文字/主色/语义色语义不变，
+  只把明度关系翻转：深底、低饱和表面、发丝描边、单一主色提亮。
+-->
+<resources>
+
+    <color name="bg">#0A0E14</color>
+    <color name="surface">#121924</color>
+    <color name="surface_alt">#18212E</color>
+    <color name="line">#212C3A</color>
+    <color name="line_strong">#2E3D50</color>
+
+    <color name="text">#EDF3FA</color>
+    <color name="text_soft">#B3C0CF</color>
+    <color name="text_dim">#7B8798</color>
+
+    <color name="accent">#6E9DFF</color>
+    <color name="accent_press">#4F80E6</color>
+    <color name="accent_soft">#16253D</color>
+    <color name="accent_line">#2C4A78</color>
+    <color name="on_accent">#06121F</color>
+
+    <color name="ok">#3FD39B</color>
+    <color name="ok_soft">#0E2620</color>
+    <color name="warn">#E9B45C</color>
+    <color name="warn_soft">#2A2114</color>
+    <color name="err">#FF7C7C</color>
+    <color name="err_soft">#2C1A1D</color>
+
+    <color name="chip">#1A232F</color>
+    <color name="chip_on">#1D3355</color>
+
+    <color name="card">@color/surface</color>
+    <color name="card_stroke">@color/line</color>
+    <color name="accent_dim">@color/chip_on</color>
+
+    <color name="hero_bg">#0F1826</color>
+    <color name="hero_line">#23364F</color>
+    <color name="hero_glow">#132033</color>
+
+    <color name="scrim">#33000000</color>
+    <color name="ripple">#33FFFFFF</color>
+
+    <color name="nav_bg">#0D1218</color>
+</resources>

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 羽毛笔叶片：整体收在圆心安全区内，圆形/圆角遮罩都不会切到 -->
+    <path
+        android:pathData="M72,30C54,33.5 42,47 37.5,70.5C62,64 71,47 72,30Z"
+        android:fillColor="#FFFFFFFF" />
+
+    <!-- 笔杆：沿中轴切一道缝 -->
+    <path
+        android:pathData="M70.6,31.2L39,69"
+        android:strokeColor="#FF15243C"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+
+    <!-- 羽枝：三条短缝，小尺寸下也读得出是羽毛 -->
+    <path
+        android:pathData="M62.5,40L69,37.2"
+        android:strokeColor="#FF15243C"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M56.5,47.5L64.5,44"
+        android:strokeColor="#FF15243C"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M50.5,55.5L58.5,51.5"
+        android:strokeColor="#FF15243C"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+</vector>

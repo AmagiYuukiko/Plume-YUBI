@@ -1,0 +1,34 @@
+# ---- 秘密 / 本机配置 ----
+# Gemini / 代理之类的本地密钥，绝不入库
+config/secrets.json
+config/parakeet_hotwords.txt
+.env
+.env.*
+
+# Android SDK 路径、JDK 路径（每台机器不同）
+android-app/local.properties
+android-app/.gradle/
+android-app/.kotlin/
+android-app/.idea/
+android-app/build/
+android-app/app/build/
+*.iml
+*.hprof
+
+# ---- 模型与下载物（GB 级，不入库）----
+models/
+download/
+downloads/
+
+# ---- 本机缓存目录（argostranslate / huggingface 的离线缓存）----
+.argos/
+.hf/
+
+# ---- 发布物与运行时产物 ----
+# APK 放 GitHub Releases，不塞进 git 历史
+dist/
+logs/
+__pycache__/
+*.pyc
+.venv/
+samples/*.tmp

@@ -1,0 +1,131 @@
+{
+  "project": {
+    "name": "语笔",
+    "package": "com.yg.frenchasr",
+    "versionName": "1.6.1",
+    "versionCode": 9,
+    "type": "android-app",
+    "purpose": "端侧法语语音转写 + 可选翻译（云端 Gemini/Google/MyMemory，端侧 OPUS-MT / NLLB-600M）",
+    "license_note": "debug 签名分发，未配置 release keystore"
+  },
+  "toolchain": {
+    "kotlin": "2.0.21",
+    "agp": "8.7.3",
+    "gradle": "8.11.1",
+    "jdk": "21 (Temurin, D:\\Android\\jdk-21, 由 gradle.properties 的 org.gradle.java.home 指定)",
+    "compileSdk": 35,
+    "minSdk": 26,
+    "targetSdk": 35,
+    "abis": ["arm64-v8a"],
+    "androidSdkPath": "D:\\Android\\Sdk"
+  },
+  "commands": {
+    "build": "D:\\Android\\gradle-8.11.1\\bin\\gradle.bat -p <repo>\\android-app :app:assembleDebug",
+    "test": "D:\\Android\\gradle-8.11.1\\bin\\gradle.bat -p <repo>\\android-app :app:testDebugUnitTest",
+    "install": "D:\\Android\\Sdk\\platform-tools\\adb.exe install -r <repo>\\android-app\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+    "launch": "adb shell am start -n com.yg.frenchasr/.MainActivity",
+    "autotest": "adb shell \"run-as com.yg.frenchasr touch files/autotest.flag\" && adb shell am force-stop com.yg.frenchasr && adb shell am start -n com.yg.frenchasr/.MainActivity  # 45s 后 cat files/autotest.txt"
+  },
+  "models": [
+    {
+      "id": "cohere-2b",
+      "label": "Cohere Transcribe 2B INT8",
+      "kind": "COHERE",
+      "dir": "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01",
+      "required": ["encoder.int8.onnx", "encoder.int8.onnx.data", "decoder.int8.onnx", "tokens.txt"],
+      "packedMb": 1621, "ramMb": 3500,
+      "locksLanguage": true,
+      "languageMode": "per-stream setOption(\"language\")",
+      "languages": ["fr","en","zh","de","es","it","pt","nl","pl","el","ja","ko","vi","ar"],
+      "tags": ["最准","锁语言","3.5GB"],
+      "deviceRtf": [0.359, 0.351, 0.339]
+    },
+    {
+      "id": "canary-180m",
+      "label": "NVIDIA Canary 180M Flash INT8",
+      "kind": "CANARY",
+      "dir": "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8",
+      "required": ["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"],
+      "packedMb": 147, "ramMb": 480,
+      "locksLanguage": true,
+      "languageMode": "build-time srcLang/tgtLang -> 切语言必须重建",
+      "languages": ["fr","en","es","de"],
+      "fallback": "fr",
+      "tags": ["最省","锁语言","480MB"],
+      "deviceRtf": [0.096, 0.081, 0.101]
+    },
+    {
+      "id": "whisper-turbo",
+      "label": "Whisper Large-v3-Turbo INT8",
+      "kind": "WHISPER",
+      "dir": "sherpa-onnx-whisper-turbo",
+      "required": ["turbo-encoder.int8.onnx", "turbo-decoder.int8.onnx", "turbo-tokens.txt"],
+      "packedMb": 538, "ramMb": 1700,
+      "locksLanguage": true,
+      "languageMode": "per-stream setOption（空 = 自动检测）",
+      "tags": ["最稳","锁语言","1.7GB"],
+      "deviceRtf": [1.183, 0.877, 1.187]
+    },
+    {
+      "id": "qwen3-asr",
+      "label": "Qwen3-ASR 0.6B INT8",
+      "kind": "QWEN",
+      "dirCandidates": ["sherpa-onnx-qwen3-asr-1.7B-int8", "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"],
+      "required": ["conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx", "tokenizer"],
+      "packedMb": 838, "ramMb": 1700,
+      "locksLanguage": false,
+      "languageMode": "不支持（自动检测）",
+      "hotwords": "构建期参数 from_qwen3_asr(hotwords=...)，改提示词会重建",
+      "tags": ["术语","1.7GB"],
+      "deviceRtf": [0.418, 0.363, 0.394]
+    }
+  ],
+  "defaults": {
+    "modelId": "cohere-2b",
+    "threads": 4,
+    "language": "fr",
+    "languageLock": true,
+    "autoTranslate": true,
+    "translateEngine": "gemini",
+    "targetLang": "zh"
+  },
+  "translationEngines": {
+    "gemini": { "kind": "cloud", "needsKey": true, "usesContext": true },
+    "google-free": { "kind": "cloud", "needsKey": false },
+    "mymemory": { "kind": "cloud", "needsKey": false },
+    "local-opus": { "kind": "on-device", "dirs": ["models/onnx/opus-fr-en", "models/onnx/opus-en-zh"], "note": "fr→en→zh 两段级联，约 282 MB，PC 156.6 char/s" },
+    "local-nllb": { "kind": "on-device", "dirs": ["models/onnx/nllb-600m"], "note": "fr→zh 单跳，约 1107 MB，PC 118.6 char/s" }
+  },
+  "keyFiles": {
+    "ui": "app/src/main/java/com/yg/frenchasr/MainActivity.kt",
+    "engine": "app/src/main/java/com/yg/frenchasr/asr/SherpaEngine.kt",
+    "pipeline": "app/src/main/java/com/yg/frenchasr/asr/Pipeline.kt",
+    "settings": "app/src/main/java/com/yg/frenchasr/core/AsrSettings.kt",
+    "modelRegistry": "app/src/main/java/com/yg/frenchasr/core/ModelSpecs.kt",
+    "langPolicy": "app/src/main/java/com/yg/frenchasr/core/LangPolicy.kt",
+    "onDeviceMt": "app/src/main/java/com/yg/frenchasr/cloud/OrtMt.kt",
+    "downloads": "app/src/main/java/com/yg/frenchasr/cloud/ModelManager.kt",
+    "localJars": ["app/libs/sherpa-onnx-2.0.3.aar", "app/libs/onnxruntime-java-1.32.0.jar"],
+    "nativeLibs": ["app/src/main/jniLibs/arm64-v8a/libonnxrt_arm2.so", "app/src/main/jniLibs/arm64-v8a/libonnxruntime4j_jni.so"],
+    "assets": ["app/src/main/assets/silero_vad.onnx", "app/src/main/assets/french_demo.wav"]
+  },
+  "invariants": [
+    "OfflineRecognizer/Vad 的第一个参数必须是 null（模型走绝对路径）",
+    "Cohere/Whisper 语言 = per-stream setOption；Canary = 构建期；Qwen 不支持",
+    "ONNX MT 无 KV-cache：必须按逗号分句 + 三条解码硬约束",
+    "SpmUnigram 用 spm json 的 v 字段（vocab id），不是数组下标",
+    "UI 颜色/尺寸/字号只走 res/values token 与 core/Ui.kt",
+    "改 prefs 前先 am force-stop"
+  ],
+  "tests": { "suites": 9, "cases": 56, "fixtures": "app/src/test/resources/tokenizer_fixtures.json" },
+  "docs": {
+    "agentBrief": "AGENTS.md",
+    "architecture": "docs/ARCHITECTURE.md",
+    "fileMap": "docs/FILE_MAP.md",
+    "cookbook": "docs/COOKBOOK.md",
+    "pitfalls": "docs/PITFALLS.md",
+    "testing": "docs/TESTING.md",
+    "dataLayout": "docs/DATA_LAYOUT.md",
+    "changelog": "CHANGELOG.md"
+  }
+}

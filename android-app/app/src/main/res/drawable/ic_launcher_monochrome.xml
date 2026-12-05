@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ 主题图标：单色剪影，系统自行上色 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:pathData="M72,30C54,33.5 42,47 37.5,70.5C62,64 71,47 72,30Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

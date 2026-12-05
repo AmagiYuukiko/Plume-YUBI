@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="6"
+                android:startY="4"
+                android:endX="102"
+                android:endY="104"
+                android:type="linear">
+                <item
+                    android:offset="0"
+                    android:color="#FF16243C" />
+                <item
+                    android:offset="0.52"
+                    android:color="#FF1B2E52" />
+                <item
+                    android:offset="1"
+                    android:color="#FF2A4A82" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 右上角柔光，避免纯平涂的廉价感 -->
+    <path android:pathData="M108,0h-52c0,29 23,52 52,52z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="56"
+                android:startY="0"
+                android:endX="108"
+                android:endY="52"
+                android:type="linear">
+                <item
+                    android:offset="0"
+                    android:color="#33A9C8FF" />
+                <item
+                    android:offset="1"
+                    android:color="#00A9C8FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 次级按钮：surface_alt 底 + 描边，按压加深；48dp 触控高度由样式给 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/surface_alt" />
+            <corners android:radius="@dimen/radius_btn" />
+            <stroke android:width="@dimen/stroke" android:color="@color/line" />
+        </shape>
+    </item>
+</ripple>

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  设计 token · 尺寸（间距 / 字号 / 圆角 / 描边 / 触控）
+  唯一来源：XML 样式引用 @dimen/…，Kotlin 动态视图统一走 core/Ui.kt 读同一批 dimen。
+  间距栅格：4 / 8 / 12 / 16 / 20 / 24 / 32
+-->
+<resources>
+
+    <!-- 间距栅格 -->
+    <dimen name="space_1">4dp</dimen>
+    <dimen name="space_2">8dp</dimen>
+    <dimen name="space_3">12dp</dimen>
+    <dimen name="space_4">16dp</dimen>
+    <dimen name="space_5">20dp</dimen>
+    <dimen name="space_6">24dp</dimen>
+    <dimen name="space_8">32dp</dimen>
+
+    <!-- 版面 -->
+    <dimen name="page_pad_h">16dp</dimen>
+    <dimen name="page_pad_top">8dp</dimen>
+    <dimen name="page_pad_bottom">28dp</dimen>
+    <dimen name="card_pad">16dp</dimen>
+    <dimen name="card_gap">12dp</dimen>
+    <dimen name="group_gap">22dp</dimen>
+    <dimen name="row_gap">10dp</dimen>
+    <dimen name="chip_gap">8dp</dimen>
+    <dimen name="hero_pad">18dp</dimen>
+
+    <!-- 圆角 -->
+    <dimen name="radius_hero">20dp</dimen>
+    <dimen name="radius_card">16dp</dimen>
+    <dimen name="radius_field">12dp</dimen>
+    <dimen name="radius_btn">12dp</dimen>
+    <dimen name="radius_chip">20dp</dimen>
+    <dimen name="radius_dot">4dp</dimen>
+
+    <!-- 描边 -->
+    <dimen name="stroke">1dp</dimen>
+    <dimen name="stroke_focus">2dp</dimen>
+
+    <!-- 触控 -->
+    <dimen name="touch_min">48dp</dimen>
+    <dimen name="btn_h">46dp</dimen>
+    <dimen name="btn_h_sm">40dp</dimen>
+    <dimen name="chip_h">32dp</dimen>
+    <dimen name="field_pad_h">14dp</dimen>
+    <dimen name="field_pad_v">12dp</dimen>
+    <dimen name="meter_h">6dp</dimen>
+
+    <!-- 字号层级 -->
+    <dimen name="fs_display">26sp</dimen>
+    <dimen name="fs_title">17sp</dimen>
+    <dimen name="fs_hero">22sp</dimen>
+    <dimen name="fs_body">15sp</dimen>
+    <dimen name="fs_body_s">13sp</dimen>
+    <dimen name="fs_label">12sp</dimen>
+    <dimen name="fs_caption">11sp</dimen>
+    <dimen name="fs_micro">10sp</dimen>
+
+    <!-- 底部导航 -->
+    <dimen name="navbar_h">58dp</dimen>
+    <dimen name="nav_icon">22dp</dimen>
+</resources>

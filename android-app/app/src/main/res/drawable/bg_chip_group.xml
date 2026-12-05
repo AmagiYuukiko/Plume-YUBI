@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分段控件容器：把 2–3 个 chip 收进一个胶囊底，明确「一组里选一个」 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/chip" />
+    <corners android:radius="@dimen/radius_chip" />
+    <stroke android:width="@dimen/stroke" android:color="@color/line" />
+</shape>

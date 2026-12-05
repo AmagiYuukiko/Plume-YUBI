@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">语笔</string>
+    <string name="tab_transcribe">转写</string>
+    <string name="tab_models">模型</string>
+    <string name="tab_lang">翻译</string>
+    <string name="tab_params">参数</string>
+</resources>
