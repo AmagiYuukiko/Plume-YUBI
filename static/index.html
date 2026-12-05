@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>法语准实时转写评测工作台 · Cohere 2B / Whisper Turbo / Parakeet / Qwen3-ASR</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">P</div>
+    <div>
+      <h1>法语准实时转写评测工作台</h1>
+      <p class="sub">sherpa-onnx · Cohere 2B / Whisper Turbo / Parakeet 0.6B / Qwen3-ASR · 纯 CPU 推理 · Gemini 云端纠错翻译 · 骁龙 8 Elite 参考基准</p>
+    </div>
+  </div>
+  <div class="pills">
+    <span class="pill" id="pill-ws"><i class="dot"></i>WS 未连接</span>
+    <span class="pill" id="pill-model">模型加载中…</span>
+    <span class="pill" id="pill-lang">语言：fr</span>
+    <span class="pill" id="pill-threads">4 线程</span>
+    <span class="pill" id="pill-mem">— MB</span>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ---------------------------------------------------------------- -->
+  <aside class="side">
+    <section class="card">
+      <div class="card-head">
+        <h2>推理模型</h2>
+        <span class="hint" id="model-state-hint">加载中…</span>
+      </div>
+      <div class="model-list" id="model-list"><!-- 动态渲染 --></div>
+
+      <div class="divider"><span>限制模型推理输出语言</span></div>
+      <label class="switch-row lock-row">
+        <span>锁定推理语言<small>开启 = 强制输出为选定语言；关闭 = 不限制 / 自动检测</small></span>
+        <input type="checkbox" id="chk-langlock" checked />
+      </label>
+      <div class="lang-quick" id="lang-quick">
+        <button class="chip active" data-lang="fr">法语 fr</button>
+        <button class="chip" data-lang="en">英语 en</button>
+        <button class="chip" data-lang="zh">中文 zh</button>
+      </div>
+      <label class="field">
+        <span>其余支持语种</span>
+        <select id="lang-select">
+          <option value="fr">fr · 法语</option>
+          <option value="en">en · 英语</option>
+          <option value="zh">zh · 中文</option>
+          <option value="de">de · 德语</option>
+          <option value="es">es · 西班牙语</option>
+          <option value="it">it · 意大利语</option>
+          <option value="pt">pt · 葡萄牙语</option>
+          <option value="nl">nl · 荷兰语</option>
+          <option value="pl">pl · 波兰语</option>
+          <option value="el">el · 希腊语</option>
+          <option value="ja">ja · 日语</option>
+          <option value="ko">ko · 韩语</option>
+          <option value="vi">vi · 越南语</option>
+          <option value="ar">ar · 阿拉伯语</option>
+        </select>
+      </label>
+      <div class="lang-badge" id="lang-badge">当前限制：法语 fr</div>
+      <p class="hint" id="lang-note">—</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>对话提示词</h2>
+        <span class="hint" id="prompt-support">—</span>
+      </div>
+      <textarea id="prompt-text" rows="4" placeholder="本次是一场关于药物警戒的法语会议，术语：pharmacovigilance, effet indésirable, AMM, Clermont-Ferrand, Sherpa-ONNX, Qualcomm Snapdragon"></textarea>
+      <div class="row">
+        <button class="btn small primary" id="btn-prompt-apply">应用提示词</button>
+        <button class="btn small ghost" id="btn-prompt-clear">清空</button>
+      </div>
+      <p class="hint" id="prompt-hint">—</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>音频输入源</h2>
+        <span class="hint">16 kHz / 单声道 / PCM16</span>
+      </div>
+      <div class="segmented" id="src-tabs">
+        <button class="seg active" data-src="mic">麦克风</button>
+        <button class="seg" data-src="system">系统内录</button>
+        <button class="seg" data-src="file">音频文件</button>
+      </div>
+
+      <!-- mic -->
+      <div class="panel" data-panel="mic">
+        <label class="field">
+          <span>输入设备</span>
+          <select id="mic-device"><option value="">默认麦克风</option></select>
+        </label>
+        <div class="row">
+          <button class="btn primary" id="btn-mic-start">开始麦克风采集</button>
+          <button class="btn ghost" id="btn-stop" disabled>停止</button>
+        </div>
+        <p class="hint">已关闭回声消除 / 降噪 / 自动增益，保留原始语音特征。</p>
+      </div>
+
+      <!-- system -->
+      <div class="panel hidden" data-panel="system">
+        <div class="row">
+          <button class="btn primary" id="btn-sys-start">捕获标签页 / 系统声音</button>
+          <button class="btn ghost" id="btn-sys-stop" disabled>停止</button>
+        </div>
+        <p class="hint">浏览器会弹出共享选择器；请选择“标签页”并勾选「同时分享标签页音频」，或选择整个屏幕并勾选「分享系统音频」。</p>
+        <div class="divider"><span>或 · 后端 WASAPI 内录</span></div>
+        <label class="field">
+          <span>本机播放设备（Loopback）</span>
+          <select id="wasapi-device"><option value="">检测中…</option></select>
+        </label>
+        <div class="row">
+          <button class="btn" id="btn-wasapi-start" disabled>用后端内录</button>
+          <button class="btn ghost" id="btn-wasapi-stop" disabled>停止内录</button>
+        </div>
+        <p class="hint" id="wasapi-hint">—</p>
+      </div>
+
+      <!-- file -->
+      <div class="panel hidden" data-panel="file">
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="file-input" accept=".wav,.mp3,.m4a,.ogg,.flac,.webm" hidden />
+          <p><strong>拖拽音频文件到此处</strong> 或 <a href="#" id="file-pick">点击选择</a></p>
+          <p class="hint">支持 .wav / .mp3 / .m4a / .ogg — 浏览器内部解码并重采样为 16 kHz</p>
+        </div>
+        <div class="file-info" id="file-info">未加载文件</div>
+        <div class="row">
+          <button class="btn primary" id="btn-file-play" disabled>1x 流式回放</button>
+          <button class="btn" id="btn-file-fast" disabled>高速基准</button>
+          <button class="btn ghost" id="btn-file-stop" disabled>停止</button>
+        </div>
+        <div class="row">
+          <button class="btn small" id="btn-sample">加载内置法语示例</button>
+          <label class="check"><input type="checkbox" id="chk-playback" checked /> 同步播放声音</label>
+        </div>
+      </div>
+
+      <div class="divider"><span>会话控制</span></div>
+      <div class="row">
+        <button class="btn" id="btn-flush">立即定稿</button>
+        <button class="btn ghost" id="btn-reset">重置会话</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>骁龙 8e 模拟与调参</h2>
+        <span class="hint">运行时生效</span>
+      </div>
+
+      <div class="field">
+        <span>CPU 推理线程数</span>
+        <div class="segmented small" id="thread-tabs">
+          <button class="seg" data-th="1">1</button>
+          <button class="seg" data-th="2">2</button>
+          <button class="seg active" data-th="4">4</button>
+          <button class="seg" data-th="6">6</button>
+          <button class="seg" data-th="8">8</button>
+        </div>
+        <p class="hint">2–4 线程 ≈ 手机持续低功耗档；6–8 线程 ≈ 性能档（更快但更热、更耗电）。</p>
+      </div>
+
+      <label class="switch-row">
+        <span>边说边刷草稿<small>VAD 说话期间周期性推 partial</small></span>
+        <input type="checkbox" id="chk-preview" checked />
+      </label>
+
+      <label class="field">
+        <span>草稿刷新间隔 <b id="v-interval">500</b> ms</span>
+        <input type="range" id="rng-interval" min="200" max="1500" step="50" value="500" />
+      </label>
+
+      <label class="field">
+        <span>最短草稿音频 <b id="v-minprev">0.5</b> s</span>
+        <input type="range" id="rng-minprev" min="0.2" max="2" step="0.1" value="0.5" />
+      </label>
+
+      <label class="field">
+        <span>VAD 阈值 <b id="v-th">0.50</b></span>
+        <input type="range" id="rng-th" min="0.10" max="0.90" step="0.05" value="0.50" />
+      </label>
+
+      <label class="field">
+        <span>VAD 静音停顿 <b id="v-sil">0.40</b> s</span>
+        <input type="range" id="rng-sil" min="0.2" max="1.5" step="0.05" value="0.40" />
+      </label>
+
+      <label class="field">
+        <span>VAD 最大句长 <b id="v-max">15</b> s</span>
+        <input type="range" id="rng-max" min="5" max="25" step="1" value="15" />
+      </label>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>云端翻译 · Gemini</h2>
+        <span class="hint" id="tr-key-hint">未配置 Key</span>
+      </div>
+
+      <label class="switch-row">
+        <span>自动翻译<small>每条定稿后异步纠错 + 翻译，不阻塞识别</small></span>
+        <input type="checkbox" id="chk-autotr" />
+      </label>
+
+      <label class="field">
+        <span>目标语言</span>
+        <select id="tr-target"></select>
+      </label>
+
+      <label class="field">
+        <span>Gemini 模型</span>
+        <input id="tr-model" list="tr-models" placeholder="gemini-2.5-flash" />
+        <datalist id="tr-models"></datalist>
+      </label>
+
+      <label class="field">
+        <span>上下文句数 <b id="v-ctx">4</b></span>
+        <input type="range" id="rng-ctx" min="0" max="10" step="1" value="4" />
+      </label>
+
+      <label class="field">
+        <span>API Key<small id="tr-key-status">未配置</small></span>
+        <input type="password" id="tr-key" placeholder="AIza…（仅保存在本地 config/secrets.json）" autocomplete="off" />
+      </label>
+
+      <label class="field">
+        <span>代理地址（可空 = 自动读环境变量 / 系统代理）</span>
+        <input id="tr-proxy" placeholder="http://127.0.0.1:7890" autocomplete="off" />
+      </label>
+
+      <div class="row">
+        <button class="btn small" id="btn-tr-save">保存 Key</button>
+        <button class="btn small ghost" id="btn-tr-test">测试连接</button>
+      </div>
+      <p class="hint" id="tr-hint">—</p>
+    </section>
+  </aside>
+
+  <!-- ---------------------------------------------------------------- -->
+  <section class="work">
+    <div class="monitor">
+      <div class="metric wide">
+        <span class="label">音量</span>
+        <div class="meter"><div class="meter-fill" id="meter-fill"></div></div>
+        <span class="value" id="m-db">-∞ dBFS</span>
+      </div>
+      <div class="metric">
+        <span class="label">VAD</span>
+        <span class="vad-state" id="m-vad"><i class="dot"></i>静音</span>
+      </div>
+      <div class="metric">
+        <span class="label">最近耗时</span>
+        <span class="value" id="m-ms">— ms</span>
+      </div>
+      <div class="metric">
+        <span class="label">RTF</span>
+        <span class="value" id="m-rtf">—</span>
+      </div>
+      <div class="metric">
+        <span class="label">内存</span>
+        <span class="value" id="m-mem">— / — MB</span>
+      </div>
+    </div>
+
+    <div class="notice" id="notice">
+      Cohere 2B / Whisper Turbo 支持语言锁定，默认锁定法语 fr；Parakeet v3 为 25 语种自动检测，无法锁定。
+    </div>
+
+    <section class="card transcript">
+      <div class="card-head">
+        <h2>转写结果 <span class="count" id="final-count">0</span></h2>
+        <div class="row tight">
+          <button class="btn small ghost" id="btn-copy">复制</button>
+          <button class="btn small ghost" id="btn-txt">导出 .txt</button>
+          <button class="btn small ghost" id="btn-srt">导出 .srt</button>
+          <button class="btn small ghost" id="btn-txt-bi">双语 .txt</button>
+          <button class="btn small ghost" id="btn-srt-bi">双语 .srt</button>
+          <button class="btn small ghost" id="btn-clear">清空</button>
+        </div>
+      </div>
+      <div class="finals" id="finals">
+        <div class="empty" id="empty-state">
+          <p>尚无定稿结果</p>
+          <p class="hint">选择左上角任一音频源开始采集，说话停顿时会自动定稿。切换模型后可用同一段音频逐句对比。</p>
+        </div>
+      </div>
+      <div class="draft-wrap">
+        <span class="draft-label">实时草稿</span>
+        <div class="draft" id="draft">（等待语音…）</div>
+      </div>
+    </section>
+  </section>
+</main>
+
+<audio id="player" hidden></audio>
+<video id="sysvideo" hidden muted></video>
+<script src="/static/app.js"></script>
+</body>
+</html>

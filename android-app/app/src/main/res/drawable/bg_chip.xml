@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chip 状态：选中 = 主色浅底 + 主色描边；默认 = chip 底 + 发丝描边 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/accent_soft" />
+            <corners android:radius="@dimen/radius_chip" />
+            <stroke android:width="@dimen/stroke" android:color="@color/accent_line" />
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/chip_on" />
+            <corners android:radius="@dimen/radius_chip" />
+            <stroke android:width="@dimen/stroke" android:color="@color/line" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/chip" />
+            <corners android:radius="@dimen/radius_chip" />
+            <stroke android:width="@dimen/stroke" android:color="@color/line" />
+        </shape>
+    </item>
+</selector>

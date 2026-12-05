@@ -1,0 +1,168 @@
+package com.yg.frenchasr.cloud
+
+import android.content.Context
+import com.yg.frenchasr.core.Fmt
+import com.yg.frenchasr.core.ModelSpec
+import com.yg.frenchasr.core.ModelSpecs
+import com.yg.frenchasr.core.TarBz2
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 模型管理：App 内断点下载 .tar.bz2 → 纯 Kotlin 解压 → 放 getExternalFilesDir(models)。
+ * Android/data/<包名>/files/models/ 可直接用电脑 MTP 或 adb push 覆盖，无需 root。
+ */
+class ModelManager(private val ctx: Context) {
+
+    val root: File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "models")
+    private val downloadDir: File = File(ctx.getExternalFilesDir(null) ?: ctx.cacheDir, "downloads")
+
+    init {
+        root.mkdirs()
+        downloadDir.mkdirs()
+    }
+
+    enum class State { READY, PARTIAL, MISSING }
+
+    data class Status(val spec: ModelSpec, val state: State, val dir: File?, val bytes: Long)
+
+    fun dirOf(spec: ModelSpec): File = File(root, spec.dirName)
+
+    fun status(spec: ModelSpec): Status {
+        val found = spec.resolve(root)
+        if (found != null) return Status(spec, State.READY, found, sizeOf(found))
+        val partial = spec.dirNames.map { File(root, it) }.firstOrNull { it.exists() }
+        return Status(spec, if (partial != null) State.PARTIAL else State.MISSING, found, partial?.let { sizeOf(it) } ?: 0)
+    }
+
+    fun allStatus(): List<Status> = ModelSpecs.all.map { status(it) }
+
+    fun sizeOf(dir: File): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun delete(spec: ModelSpec): Boolean {
+        var ok = true
+        for (name in spec.dirNames) {
+            val d = File(root, name)
+            if (d.exists()) ok = d.deleteRecursively() && ok
+        }
+        File(downloadDir, "${spec.id}.tar.bz2").delete()
+        File(downloadDir, "${spec.id}.tar.bz2.part").delete()
+        return ok
+    }
+
+    fun urlOf(spec: ModelSpec): String = BASE + spec.dirNames.first().removeSuffix("/") + ".tar.bz2"
+
+    class Job(private val spec: ModelSpec, private val task: () -> Unit) {
+        private val cancelled = AtomicBoolean(false)
+        private var thread: Thread? = null
+        fun start(): Job {
+            thread = Thread({ if (!cancelled.get()) task() }, "model-dl-${spec.id}").apply {
+                isDaemon = true
+                start()
+            }
+            return this
+        }
+
+        fun cancel() {
+            cancelled.set(true)
+            thread?.interrupt()
+        }
+
+        fun isCancelled(): Boolean = cancelled.get()
+    }
+
+    /**
+     * 下载 + 解压。onProgress(已下载字节, 总字节, 速度文本, 阶段文本)。
+     * 断点续传：保留 .part 文件，下次用 Range 续传。
+     */
+    fun download(
+        spec: ModelSpec,
+        onProgress: (downloaded: Long, total: Long, speed: String, stage: String) -> Unit,
+        onDone: (ok: Boolean, msg: String) -> Unit
+    ): Job {
+        val target = File(downloadDir, "${spec.id}.tar.bz2")
+        val part = File(downloadDir, "${spec.id}.tar.bz2.part")
+        return Job(spec) {
+            var ok = false
+            var msg = ""
+            try {
+                onProgress(0, 0, "", "连接中…")
+                fetchResumable(urlOf(spec), part, onProgress)
+                part.renameTo(target)
+                onProgress(target.length(), target.length(), "", "解压中…")
+                TarBz2.extract(target, root)
+                target.delete()
+                val st = status(spec)
+                ok = st.state == State.READY
+                msg = if (ok) "已就绪：${Fmt.mb(st.bytes)}" else "解压完成但缺少必需文件"
+            } catch (t: Throwable) {
+                msg = t.message ?: t.javaClass.simpleName
+            }
+            onDone(ok, msg)
+        }
+    }
+
+    private fun fetchResumable(
+        url: String,
+        part: File,
+        onProgress: (Long, Long, String, String) -> Unit
+    ) {
+        var existing = if (part.exists()) part.length() else 0L
+        var conn = openRange(url, existing)
+        if (conn.responseCode == 416) {
+            conn.disconnect()
+            return
+        }
+        if (conn.responseCode != 206 && existing > 0) {
+            part.delete()
+            existing = 0
+            conn.disconnect()
+            conn = openRange(url, 0)
+        }
+        val total = existing + (conn.contentLengthLong.takeIf { it > 0 } ?: 0)
+        val t0 = System.currentTimeMillis()
+        var downloaded = existing
+        var lastReport = 0L
+        conn.inputStream.use { input ->
+            FileOutputStream(part, true).use { out ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    downloaded += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastReport > 400) {
+                        val dt = (now - t0) / 1000.0
+                        val speed = if (dt > 0) Fmt.speed((downloaded - existing) / dt) else ""
+                        onProgress(downloaded, total, speed, "下载中…")
+                        lastReport = now
+                    }
+                }
+            }
+        }
+        conn.disconnect()
+        onProgress(downloaded, total, "", "下载完成")
+    }
+
+    private fun openRange(url: String, from: Long): HttpURLConnection {
+        val u = URL(url)
+        val c = u.openConnection() as HttpURLConnection
+        c.connectTimeout = 20000
+        c.readTimeout = 30000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", "FrenchAsrWorkbench/1.0")
+        if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
+        return c
+    }
+
+    /** 用户从电脑拷完模型后，重新扫描（这里只是重新读盘状态，不需要缓存） */
+    fun rescan(): List<Status> = allStatus()
+
+    companion object {
+        const val BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+    }
+}

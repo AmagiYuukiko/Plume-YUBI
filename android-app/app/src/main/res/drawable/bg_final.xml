@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 定稿条目：左侧主色细轨 + 次级底，和卡片区分开，读起来像「条目」而不是「又一张卡」 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/surface_alt" />
+            <corners android:radius="@dimen/radius_field" />
+        </shape>
+    </item>
+    <item android:width="3dp" android:gravity="start|fill_vertical">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/accent" />
+            <corners android:topLeftRadius="@dimen/radius_field" android:bottomLeftRadius="@dimen/radius_field" />
+        </shape>
+    </item>
+</layer-list>

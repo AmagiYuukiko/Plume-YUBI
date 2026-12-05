@@ -1,0 +1,18 @@
+# 默认把文本文件按 LF 存进仓库、按平台检出，避免 Windows / macOS 之间反复整文件 diff
+* text=auto
+
+# Windows 脚本：检出时必须是 CRLF（PowerShell 5.1 对 LF 兼容但 CRLF 更稳）
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制：不要做任何行尾或编码转换（这几类被当文本处理过一次就会损坏）
+*.png  binary
+*.jpg  binary
+*.webp binary
+*.wav  binary
+*.onnx binary
+*.so   binary
+*.aar  binary
+*.jar  binary
+*.apk  binary

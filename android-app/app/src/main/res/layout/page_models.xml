@@ -1,0 +1,299 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pageModels"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true"
+    android:scrollbars="none">
+    <LinearLayout
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/page_pad_h"
+        android:paddingEnd="@dimen/page_pad_h"
+        android:paddingTop="@dimen/page_pad_top"
+        android:paddingBottom="@dimen/page_pad_bottom">
+        <LinearLayout style="@style/Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <TextView
+                android:id="@+id/tvModel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="—"
+                android:textColor="@color/text"
+                android:textSize="@dimen/fs_body"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/tvModelHint"
+                style="@style/Hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_1" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnManageModels"
+                    style="@style/BtnPrimary"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h"
+                    android:layout_weight="1"
+                    android:text="模型管理" />
+
+                <Button
+                    android:id="@+id/btnReloadModel"
+                    style="@style/Btn"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:layout_weight="1"
+                    android:text="重新加载" />
+            </LinearLayout>
+
+            <View style="@style/Divider"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/stroke" />
+
+            <TextView
+                style="@style/RowLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="推理线程数" />
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:fillViewport="false"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/rowThreads"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <TextView
+                android:id="@+id/tvThreadHint"
+                style="@style/Hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:text="2–4 线程≈手机持续低功耗档，6–8 线程≈性能档" />
+
+        </LinearLayout>
+
+        <!-- ③ 输入 -->
+        <TextView
+            style="@style/SectionLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="输入" />
+
+        <LinearLayout style="@style/Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_chip_group"
+                android:orientation="horizontal"
+                android:padding="@dimen/space_1">
+
+                <Button
+                    android:id="@+id/btnMic"
+                    style="@style/BtnSegPrimary"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h_sm"
+                    android:layout_weight="1"
+                    android:text="麦克风" />
+
+                <Button
+                    android:id="@+id/btnFile"
+                    style="@style/BtnSeg"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h_sm"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:layout_weight="1"
+                    android:text="音频文件" />
+
+                <Button
+                    android:id="@+id/btnSystem"
+                    style="@style/BtnSeg"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h_sm"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:layout_weight="1"
+                    android:text="系统内录" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvSourceState"
+                style="@style/Hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:text="未开始" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSample"
+                    style="@style/Btn"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h"
+                    android:layout_weight="1"
+                    android:text="内置法语示例" />
+
+                <Button
+                    android:id="@+id/btnPickFile"
+                    style="@style/Btn"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/btn_h"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:layout_weight="1"
+                    android:text="选择文件" />
+            </LinearLayout>
+
+            <View style="@style/Divider"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/stroke" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <CheckBox
+                    android:id="@+id/chkPlaySound"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="同步播放"
+                    android:textColor="@color/text_soft"
+                    android:textSize="@dimen/fs_body_s" />
+
+                <LinearLayout style="@style/FieldWrap"
+                    android:layout_width="128dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="0dp">
+
+                    <Spinner
+                        android:id="@+id/spSpeed"
+                        style="@style/Spinner"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1" />
+
+                    <TextView style="@style/FieldCaret"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <!-- ⑤ 语言与术语 -->
+        <TextView
+            style="@style/SectionLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="语言与术语" />
+
+        <LinearLayout style="@style/Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <LinearLayout style="@style/SettingRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="0dp">
+
+                <TextView
+                    style="@style/SettingRowLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:text="锁定模型推理输出语言" />
+
+                <Switch
+                    android:id="@+id/swLangLock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/rowLangQuick"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:orientation="horizontal" />
+
+            <LinearLayout style="@style/FieldWrap"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <Spinner
+                    android:id="@+id/spLang"
+                    style="@style/Spinner"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1" />
+
+                <TextView style="@style/FieldCaret"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvLangNote"
+                style="@style/HintWarn"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2" />
+
+            <View style="@style/Divider"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/stroke" />
+
+            <TextView
+                style="@style/RowLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="对话提示词（术语 / 场景 / 说话人）" />
+
+            <EditText
+                android:id="@+id/etPrompt"
+                style="@style/Input"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:gravity="top"
+                android:hint="例：会议在 Clermont-Ferrand 举行，涉及 pharmacovigilance、AMM 等术语"
+                android:inputType="textMultiLine"
+                android:minLines="3" />
+
+            <TextView
+                android:id="@+id/tvPromptSupport"
+                style="@style/Hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

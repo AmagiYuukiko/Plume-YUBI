@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/appRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:orientation="vertical">
+
+    <!-- 全局应用条：标题 + 模型状态胶囊，四页共用 -->
+    <LinearLayout
+        android:id="@+id/appBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/bg"
+        android:gravity="center_vertical"
+        android:paddingBottom="@dimen/space_2"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/page_pad_h"
+        android:paddingTop="@dimen/page_pad_top"
+        android:paddingEnd="@dimen/page_pad_h">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvTitle"
+                style="@style/PageTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="转写" />
+
+            <TextView
+                android:id="@+id/tvSub"
+                style="@style/PageSub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="OnePlus PKX110 · arm64-v8a" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvState"
+            style="@style/Pill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="未加载" />
+    </LinearLayout>
+
+    <!-- 页面容器：四页同时存在，仅切换可见性，状态与引擎不重建 -->
+    <FrameLayout
+        android:id="@+id/pageHost"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <include
+            android:id="@+id/pageTranscribe"
+            layout="@layout/page_transcribe"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <include
+            android:id="@+id/pageModels"
+            layout="@layout/page_models"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <include
+            android:id="@+id/pageLang"
+            layout="@layout/page_lang"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <include
+            android:id="@+id/pageParams"
+            layout="@layout/page_params"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- 底部导航：四项，每屏只做一件事 -->
+    <LinearLayout
+        android:id="@+id/navBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_nav"
+        android:minHeight="@dimen/navbar_h"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/navTranscribe"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
+
+            <ImageView
+                android:id="@+id/navTranscribeIcon"
+                style="@style/NavIcon"
+                android:contentDescription="@string/tab_transcribe"
+                android:src="@drawable/ic_nav_transcribe" />
+
+            <TextView
+                android:id="@+id/navTranscribeLabel"
+                style="@style/NavLabel"
+                android:text="@string/tab_transcribe" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navModels"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
+
+            <ImageView
+                android:id="@+id/navModelsIcon"
+                style="@style/NavIcon"
+                android:contentDescription="@string/tab_models"
+                android:src="@drawable/ic_nav_models" />
+
+            <TextView
+                android:id="@+id/navModelsLabel"
+                style="@style/NavLabel"
+                android:text="@string/tab_models" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navLang"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
+
+            <ImageView
+                android:id="@+id/navLangIcon"
+                style="@style/NavIcon"
+                android:contentDescription="@string/tab_lang"
+                android:src="@drawable/ic_nav_lang" />
+
+            <TextView
+                android:id="@+id/navLangLabel"
+                style="@style/NavLabel"
+                android:text="@string/tab_lang" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/navParams"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
+
+            <ImageView
+                android:id="@+id/navParamsIcon"
+                style="@style/NavIcon"
+                android:contentDescription="@string/tab_params"
+                android:src="@drawable/ic_nav_params" />
+
+            <TextView
+                android:id="@+id/navParamsLabel"
+                style="@style/NavLabel"
+                android:text="@string/tab_params" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

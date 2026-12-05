@@ -1,0 +1,24 @@
+# 构建产物
+build/
+app/build/
+*.apk
+*.aab
+
+# Gradle / Kotlin 缓存
+.gradle/
+.kotlin/
+.gradle-cache/
+hs_err_pid*.log
+*.hprof
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 本机 SDK 路径（每台机器不同，不入库；参见 local.properties.example）
+local.properties
+
+# 由 Android Studio 生成的导航缓存
+.navigation/
+captures/

@@ -1,0 +1,478 @@
+{
+ "spm": {
+  "fr": {
+   "kind": "spm",
+   "model": "onnx/opus-fr-en/source",
+   "unk": 1,
+   "bos": null,
+   "eos": 0,
+   "pad": 59513,
+   "rows": [
+    {
+     "text": "Bonjour et bienvenue dans cet atelier de transcription.",
+     "ids": [
+      8703,
+      11,
+      15738,
+      31,
+      497,
+      8567,
+      5,
+      27597,
+      3,
+      0
+     ],
+     "roundtrip": "Bonjour et bienvenue dans cet atelier de transcription."
+    },
+    {
+     "text": "Nous testons aujourd'hui la reconnaissance vocale en français.",
+     "ids": [
+      326,
+      1389,
+      573,
+      1416,
+      6,
+      1051,
+      8,
+      4091,
+      31768,
+      23,
+      2344,
+      3,
+      0
+     ],
+     "roundtrip": "Nous testons aujourd'hui la reconnaissance vocale en français."
+    },
+    {
+     "text": "Cette réunion de pharmacovigilance se tient à Clermont-Ferrand.",
+     "ids": [
+      530,
+      1170,
+      5,
+      27834,
+      13385,
+      107,
+      1274,
+      95,
+      4176,
+      17,
+      89,
+      1660,
+      5593,
+      21,
+      550,
+      108,
+      12541,
+      3,
+      0
+     ],
+     "roundtrip": "Cette réunion de pharmacovigilance se tient à Clermont-Ferrand."
+    },
+    {
+     "text": "L'effet indésirable rare a été déclaré en mars.",
+     "ids": [
+      87,
+      6,
+      5529,
+      33318,
+      6670,
+      15,
+      90,
+      2492,
+      23,
+      1093,
+      3,
+      0
+     ],
+     "roundtrip": "L'effet indésirable rare a été déclaré en mars."
+    },
+    {
+     "text": "Qualité du son, clarté, naturel : tout est là.",
+     "ids": [
+      16796,
+      22,
+      113,
+      2,
+      19303,
+      2,
+      4796,
+      78,
+      178,
+      43,
+      953,
+      3,
+      0
+     ],
+     "roundtrip": "Qualité du son, clarté, naturel : tout est là."
+    },
+    {
+     "text": "Sherpa-ONNX tourne sur un Snapdragon 8 Elite.",
+     "ids": [
+      28603,
+      3170,
+      21,
+      4246,
+      657,
+      1430,
+      18727,
+      36,
+      34,
+      35497,
+      4768,
+      111,
+      19416,
+      268,
+      1809,
+      2296,
+      3,
+      0
+     ],
+     "roundtrip": "Sherpa-ONNX tourne sur un Snapdragon 8 Elite."
+    },
+    {
+     "text": "Il a dit : « On verra demain. »",
+     "ids": [
+      104,
+      15,
+      524,
+      78,
+      153,
+      233,
+      17861,
+      7097,
+      3,
+      416,
+      0
+     ],
+     "roundtrip": "Il a dit : « On verra demain. »"
+    },
+    {
+     "text": "Réunion à 14 h 30 dans la salle 2.",
+     "ids": [
+      4208,
+      17,
+      441,
+      874,
+      307,
+      31,
+      8,
+      1939,
+      992,
+      0
+     ],
+     "roundtrip": "Réunion à 14 h 30 dans la salle 2."
+    },
+    {
+     "text": "123,45 € pour 3 unités.",
+     "ids": [
+      12353,
+      2,
+      2786,
+      775,
+      27,
+      141,
+      4668,
+      3,
+      0
+     ],
+     "roundtrip": "123,45 € pour 3 unités."
+    },
+    {
+     "text": "Élève, être, où, ça, déjà-vu.",
+     "ids": [
+      1948,
+      22209,
+      2,
+      100,
+      2,
+      311,
+      2,
+      463,
+      2,
+      754,
+      21,
+      14241,
+      3,
+      0
+     ],
+     "roundtrip": "Élève, être, où, ça, déjà-vu."
+    }
+   ]
+  },
+  "en": {
+   "kind": "spm",
+   "model": "onnx/opus-en-zh/source",
+   "unk": 1,
+   "bos": null,
+   "eos": 0,
+   "pad": 65000,
+   "rows": [
+    {
+     "text": "Hello and welcome to this transcription workshop.",
+     "ids": [
+      3828,
+      7,
+      2915,
+      9,
+      58,
+      52198,
+      3633,
+      3583,
+      6,
+      0
+     ],
+     "roundtrip": "Hello and welcome to this transcription workshop."
+    },
+    {
+     "text": "The quality of the sound remains clear and natural.",
+     "ids": [
+      26,
+      1706,
+      4,
+      3,
+      3463,
+      1844,
+      1347,
+      7,
+      1690,
+      6,
+      0
+     ],
+     "roundtrip": "The quality of the sound remains clear and natural."
+    },
+    {
+     "text": "This pharmacovigilance meeting is held in Clermont-Ferrand.",
+     "ids": [
+      208,
+      788,
+      36198,
+      12653,
+      34050,
+      45444,
+      5640,
+      197,
+      32,
+      360,
+      11,
+      328,
+      8617,
+      42231,
+      16,
+      1171,
+      50662,
+      4362,
+      6,
+      0
+     ],
+     "roundtrip": "This pharmacovigilance meeting is held in Clermont-Ferrand."
+    },
+    {
+     "text": "A rare adverse effect was reported in March.",
+     "ids": [
+      80,
+      22435,
+      7249,
+      1766,
+      43,
+      1173,
+      11,
+      776,
+      6,
+      0
+     ],
+     "roundtrip": "A rare adverse effect was reported in March."
+    }
+   ]
+  },
+  "zh": {
+   "kind": "spm",
+   "model": "onnx/opus-en-zh/target",
+   "unk": 1,
+   "bos": -1,
+   "eos": 0,
+   "pad": 0,
+   "rows": [
+    {
+     "text": "音质仍然清晰而自然。",
+     "ids": [
+      8,
+      7596,
+      7672,
+      1419,
+      18907,
+      166,
+      4317,
+      10,
+      0
+     ],
+     "roundtrip": "音质仍然清晰而自然。"
+    },
+    {
+     "text": "欢迎来到这个转录工作室。",
+     "ids": [
+      3262,
+      12528,
+      748,
+      3264,
+      8224,
+      198,
+      3240,
+      10,
+      0
+     ],
+     "roundtrip": "欢迎来到这个转录工作室。"
+    },
+    {
+     "text": "这次药物警戒会议在克莱蒙费朗举行。",
+     "ids": [
+      9937,
+      5665,
+      38856,
+      340,
+      38,
+      24079,
+      6540,
+      2385,
+      9483,
+      957,
+      10,
+      0
+     ],
+     "roundtrip": "这次药物警戒会议在克莱蒙费朗举行。"
+    },
+    {
+     "text": "罕见的副作用已在三月上报。",
+     "ids": [
+      8,
+      44475,
+      12,
+      4205,
+      1402,
+      6418,
+      1243,
+      44,
+      158,
+      3873,
+      10,
+      0
+     ],
+     "roundtrip": "罕见的副作用已在三月上报。"
+    },
+    {
+     "text": "质量、清晰度、自然度，全都在。",
+     "ids": [
+      8,
+      4528,
+      14,
+      18907,
+      3033,
+      14,
+      4317,
+      3033,
+      2,
+      17697,
+      38,
+      10,
+      0
+     ],
+     "roundtrip": "质量、清晰度、自然度,全都在。"
+    },
+    {
+     "text": "Sherpa ONNX 跑在高通骁龙 8 Elite 上。",
+     "ids": [
+      622,
+      1150,
+      8820,
+      8,
+      12274,
+      2099,
+      4584,
+      8,
+      4692,
+      38,
+      1070,
+      2824,
+      1,
+      8806,
+      652,
+      3123,
+      10663,
+      8,
+      158,
+      10,
+      0
+     ],
+     "roundtrip": "Sherpa ONNX 跑在高通 ⁇ 龙 8 Elite 上。"
+    },
+    {
+     "text": "他说：「明天再看。」",
+     "ids": [
+      6584,
+      9753,
+      8445,
+      1233,
+      1383,
+      14017,
+      0
+     ],
+     "roundtrip": "他说:「明天再看。」"
+    },
+    {
+     "text": "下午 14:30 在 2 号会议室开会。",
+     "ids": [
+      4505,
+      223,
+      43545,
+      106,
+      422,
+      8,
+      501,
+      2820,
+      7752,
+      10,
+      0
+     ],
+     "roundtrip": "下午 14:30 在 2 号会议室开会。"
+    },
+    {
+     "text": "3 件共 123.45 欧元。",
+     "ids": [
+      8,
+      117,
+      17947,
+      2822,
+      18149,
+      1893,
+      8,
+      7520,
+      10,
+      0
+     ],
+     "roundtrip": "3 件共 123.45 欧元。"
+    },
+    {
+     "text": "学生、存在、哪里、这个、似曾相识。",
+     "ids": [
+      8,
+      3186,
+      14,
+      1642,
+      14,
+      11403,
+      14,
+      748,
+      14,
+      12876,
+      2148,
+      2384,
+      18669,
+      10,
+      0
+     ],
+     "roundtrip": "学生、存在、哪里、这个、似曾相识。"
+    }
+   ]
+  }
+ },
+ "nllb": null
+}

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  设计 token · 颜色（默认 = 浅色 / 亮色方案）
+  规则：所有界面只用下面的语义色，不再出现裸 #RRGGBB。
+  对应暗色方案见 values-night/colors.xml（键名完全一致）。
+-->
+<resources>
+
+    <!-- 表面 -->
+    <color name="bg">#F4F6FA</color>            <!-- 页面底色 -->
+    <color name="surface">#FFFFFF</color>        <!-- 卡片 -->
+    <color name="surface_alt">#EDF1F7</color>    <!-- 内嵌次级容器 / 只读块 -->
+    <color name="line">#E0E6EF</color>           <!-- 发丝分隔线 / 卡片描边 -->
+    <color name="line_strong">#C7D2E0</color>    <!-- 需要强调的描边 -->
+
+    <!-- 文字（三级） -->
+    <color name="text">#0F1720</color>
+    <color name="text_soft">#43536A</color>
+    <color name="text_dim">#76849A</color>
+
+    <!-- 主色（唯一品牌色，只用于：主按钮、进度、选中态、译文标记） -->
+    <color name="accent">#2F62F0</color>
+    <color name="accent_press">#234FC9</color>
+    <color name="accent_soft">#E7EDFE</color>    <!-- 选中态底色 -->
+    <color name="accent_line">#B9CBFB</color>    <!-- 选中态描边 -->
+    <color name="on_accent">#FFFFFF</color>
+
+    <!-- 语义状态（只表达状态，不做装饰） -->
+    <color name="ok">#0E9A5C</color>
+    <color name="ok_soft">#E1F6EC</color>
+    <color name="warn">#A96D12</color>
+    <color name="warn_soft">#FBF0D9</color>
+    <color name="err">#CC3D3D</color>
+    <color name="err_soft">#FBE7E7</color>
+
+    <!-- Chip / 控件底 -->
+    <color name="chip">#EBF0F7</color>
+    <color name="chip_on">#DEE8FE</color>
+
+    <!-- 兼容旧键名（历史 drawable / 代码引用） -->
+    <color name="card">@color/surface</color>
+    <color name="card_stroke">@color/line</color>
+    <color name="accent_dim">@color/chip_on</color>
+
+    <!-- 英雄区（唯一视觉亮点：实时转写面板） -->
+    <color name="hero_bg">#FFFFFF</color>
+    <color name="hero_line">#D9E3F4</color>
+    <color name="hero_glow">#F2F7FF</color>
+
+    <!-- 遮罩 / 阴影替代 -->
+    <color name="scrim">#14000000</color>
+    <color name="ripple">#1A2F62F0</color>
+
+    <color name="nav_bg">#FFFFFF</color>
+</resources>

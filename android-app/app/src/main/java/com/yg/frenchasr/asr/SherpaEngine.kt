@@ -1,0 +1,249 @@
+package com.yg.frenchasr.asr
+
+import android.content.res.AssetManager
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineCanaryModelConfig
+import com.k2fsa.sherpa.onnx.OfflineCohereTranscribeModelConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
+import com.yg.frenchasr.core.ModelKind
+import com.yg.frenchasr.core.ModelSpec
+import com.yg.frenchasr.core.ModelSpecs
+import java.io.File
+
+/**
+ * 真正的推理引擎：持有 OfflineRecognizer，串行化所有推理调用。
+ * 切换模型时先 release() 旧实例再建新实例，避免 2~3.5GB 的旧模型和新的叠加导致 OOM。
+ */
+class SherpaEngine {
+
+    private val lock = Any()
+    private var recognizer: OfflineRecognizer? = null
+
+    @Volatile var spec: ModelSpec? = null; private set
+    @Volatile var threads: Int = 4; private set
+    @Volatile var language: String = ""; private set
+    @Volatile var hotwords: String = ""; private set
+    @Volatile var loadError: String? = null; private set
+    @Volatile var loadMs: Long = 0; private set
+    @Volatile var rebuilds: Int = 0; private set
+    @Volatile var inferences: Int = 0; private set
+    @Volatile var lastSwitch: String = ""; private set
+
+    val ready: Boolean get() = recognizer != null
+
+    /** 语言/热词支持情况（用于 UI 提示） */
+    fun promptSupport(): String = spec?.promptSupport ?: "none"
+
+    /**
+     * 确保引擎处于期望状态。语言变化对 Cohere/Whisper 走 per-stream setOption，不重建；
+     * 模型、线程数、Qwen 热词变化才重建。
+     */
+    fun ensure(
+        modelId: String,
+        modelsRoot: File,
+        threads: Int,
+        language: String,
+        hotwords: String,
+        assetManager: AssetManager? = null
+    ): Boolean {
+        val target = ModelSpecs.byIdOrNull(modelId) ?: return fail("未知模型 $modelId")
+        val dir = target.resolve(modelsRoot) ?: return fail("模型未安装：${target.label}")
+        val sameModel = spec?.id == target.id && recognizer != null
+        val sameThreads = sameModel && this.threads == threads
+        // Qwen 的热词、Canary 的语言都是构建期参数，变了必须重建
+        val hotwordChanged = target.kind == ModelKind.QWEN && this.hotwords != hotwords
+        val langChanged = target.kind == ModelKind.CANARY && this.language != language
+        if (sameThreads && !hotwordChanged && !langChanged) {
+            this.language = language
+            loadError = null
+            return true
+        }
+
+        synchronized(lock) {
+            // 先释放旧模型，再加载新模型
+            runCatching { recognizer?.release() }
+            recognizer = null
+            System.gc()
+            val t0 = System.currentTimeMillis()
+            loadError = null
+            try {
+                val rec = build(target, dir, threads, language, hotwords, assetManager)
+                recognizer = rec
+                spec = target
+                this.threads = threads
+                this.language = language
+                this.hotwords = hotwords
+                loadMs = System.currentTimeMillis() - t0
+                rebuilds++
+                lastSwitch = "${target.short} · ${threads}线程"
+                return true
+            } catch (t: Throwable) {
+                loadError = (t.message ?: t.javaClass.simpleName).take(400)
+                return false
+            }
+        }
+    }
+
+    private fun fail(msg: String): Boolean {
+        loadError = msg
+        return false
+    }
+
+    private fun build(
+        spec: ModelSpec,
+        dir: File,
+        threads: Int,
+        language: String,
+        hotwords: String,
+        am: AssetManager?
+    ): OfflineRecognizer {
+        fun p(name: String) = File(dir, name).absolutePath
+        val tokens = p("tokens.txt")
+        val modelConfig: OfflineModelConfig
+
+        when (spec.kind) {
+            ModelKind.COHERE -> {
+                val cfg = OfflineCohereTranscribeModelConfig(
+                    encoder = p("encoder.int8.onnx"),
+                    decoder = p("decoder.int8.onnx"),
+                    language = language.ifBlank { "fr" },
+                    usePunct = true,
+                    useItn = true
+                )
+                modelConfig = OfflineModelConfig(
+                    cohereTranscribe = cfg,
+                    tokens = tokens,
+                    numThreads = threads,
+                    provider = "cpu"
+                )
+            }
+
+            ModelKind.WHISPER -> {
+                val cfg = OfflineWhisperModelConfig(
+                    encoder = p("turbo-encoder.int8.onnx"),
+                    decoder = p("turbo-decoder.int8.onnx"),
+                    language = language, // "" = 自动检测
+                    task = "transcribe",
+                    tailPaddings = -1
+                )
+                modelConfig = OfflineModelConfig(
+                    whisper = cfg,
+                    tokens = p("turbo-tokens.txt"),
+                    numThreads = threads,
+                    provider = "cpu"
+                )
+            }
+
+            ModelKind.QWEN -> {
+                val cfg = OfflineQwen3AsrModelConfig(
+                    convFrontend = p("conv_frontend.onnx"),
+                    encoder = p("encoder.int8.onnx"),
+                    decoder = p("decoder.int8.onnx"),
+                    tokenizer = File(dir, "tokenizer").absolutePath,
+                    hotwords = hotwords
+                )
+                modelConfig = OfflineModelConfig(
+                    qwen3Asr = cfg,
+                    tokens = "",
+                    numThreads = threads,
+                    provider = "cpu"
+                )
+            }
+
+            ModelKind.CANARY -> {
+                // Canary 的语种是构建期参数：srcLang = tgtLang = 目标语种（不翻译，只转写）
+                val lang = language.ifBlank { "fr" }
+                val cfg = OfflineCanaryModelConfig(
+                    encoder = p("encoder.int8.onnx"),
+                    decoder = p("decoder.int8.onnx"),
+                    srcLang = lang,
+                    tgtLang = lang,
+                    usePnc = true
+                )
+                modelConfig = OfflineModelConfig(
+                    canary = cfg,
+                    tokens = tokens,
+                    numThreads = threads,
+                    provider = "cpu"
+                )
+            }
+        }
+
+        val recCfg = OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = 16000, featureDim = if (spec.kind == ModelKind.QWEN) 128 else 80),
+            modelConfig = modelConfig,
+            decodingMethod = "greedy_search",
+            maxActivePaths = 4
+        )
+        // 关键：模型文件全部在外部私有目录（绝对路径），必须传 null；
+        // 若传了 AssetManager，sherpa-onnx 的 ReadFile 会走 AAsset 分支直接失败并 exit(255)。
+        return OfflineRecognizer(null, recCfg)
+    }
+
+    /**
+     * 同步推理。返回 (文本, 耗时ms)。未就绪时返回空文本。
+     * Cohere/Whisper 的语言用 per-stream setOption 生效；Canary 的语言在构建期固定。
+     */
+    fun transcribe(samples: FloatArray): Pair<String, Long> {
+        val rec = recognizer ?: return "" to 0L
+        if (samples.isEmpty()) return "" to 0L
+        val kind = spec?.kind
+        val hw = hotwords
+        return synchronized(lock) {
+            val t0 = System.currentTimeMillis()
+            var stream = rec.createStream()
+            try {
+                if (kind == ModelKind.COHERE || kind == ModelKind.WHISPER) {
+                    val lang = language
+                    if (lang.isNotBlank()) {
+                        runCatching { stream.setOption("language", lang) }
+                    }
+                }
+                stream.acceptWaveform(samples, 16000)
+                rec.decode(stream)
+                val text = rec.getResult(stream).text.ifBlank { "" }
+                inferences++
+                text.trim() to (System.currentTimeMillis() - t0)
+            } finally {
+                runCatching { stream.release() }
+            }
+        }
+    }
+
+    fun release() {
+        synchronized(lock) {
+            runCatching { recognizer?.release() }
+            recognizer = null
+            spec = null
+            hotwords = ""
+        }
+    }
+
+    /** VAD 实例（每次开始采集新建，Vad 内部有状态） */
+    fun makeVad(vadModelPath: String, threshold: Float, minSilence: Float, minSpeech: Float, maxSpeech: Float, am: AssetManager? = null): Vad {
+        val silero = SileroVadModelConfig(
+            model = vadModelPath,
+            threshold = threshold,
+            minSilenceDuration = minSilence,
+            minSpeechDuration = minSpeech,
+            windowSize = 512,
+            maxSpeechDuration = maxSpeech
+        )
+        val cfg = VadModelConfig(
+            sileroVadModelConfig = silero,
+            sampleRate = 16000,
+            numThreads = 1,
+            provider = "cpu",
+            debug = false
+        )
+        // 同上：VAD 模型已复制到 filesDir（绝对路径），assetManager 必须为 null
+        return Vad(null, cfg)
+    }
+}
