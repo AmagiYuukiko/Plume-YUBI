@@ -26,6 +26,15 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean(KEY_GEMINI_SAVE, true)
         set(value) = sp.edit().putBoolean(KEY_GEMINI_SAVE, value).apply()
 
+    /**
+     * 云端翻译的隐私确认是否已通过（默认 false）。
+     * 只记「用户看过并同意把转写文本发到云端服务商」，与 Key、引擎选择分开存，
+     * 这样换引擎 / 清 Key 都不会悄悄把授权重置成「已同意」。
+     */
+    var cloudTranslateConsented: Boolean
+        get() = sp.getBoolean(KEY_CLOUD_CONSENT, false)
+        set(value) = sp.edit().putBoolean(KEY_CLOUD_CONSENT, value).apply()
+
     fun hasKey(): Boolean = geminiKey.isNotBlank()
 
     fun maskedKey(): String {
@@ -39,5 +48,6 @@ class Prefs(ctx: Context) {
         private const val KEY_SETTINGS = "settings_json"
         private const val KEY_GEMINI = "gemini_api_key"
         private const val KEY_GEMINI_SAVE = "gemini_key_saved"
+        private const val KEY_CLOUD_CONSENT = "cloud_translate_consented"
     }
 }

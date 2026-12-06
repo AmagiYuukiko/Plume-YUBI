@@ -42,8 +42,11 @@ class SherpaEngine {
     fun promptSupport(): String = spec?.promptSupport ?: "none"
 
     /**
-     * 确保引擎处于期望状态。语言变化对 Cohere/Whisper 走 per-stream setOption，不重建；
-     * 模型、线程数、Qwen 热词变化才重建。
+     * 确保引擎处于期望状态。
+     * - Cohere / Whisper 的语言走 per-stream setOption("language", ...)，不重建；
+     * - Qwen 的热词走 per-stream setOption("hotwords", ...)，不重建；
+     * - Canary 的语言是构建期参数，切语言必须重建；
+     * - 模型或线程数变化时重建。
      */
     fun ensure(
         modelId: String,
@@ -55,15 +58,15 @@ class SherpaEngine {
     ): Boolean {
         val target = ModelSpecs.byIdOrNull(modelId) ?: return fail("未知模型 $modelId")
         val dir = target.resolve(modelsRoot) ?: return fail("模型未安装：${target.label}")
-        val sameModel = spec?.id == target.id && recognizer != null
-        val sameThreads = sameModel && this.threads == threads
-        // Qwen 的热词、Canary 的语言都是构建期参数，变了必须重建
-        val hotwordChanged = target.kind == ModelKind.QWEN && this.hotwords != hotwords
-        val langChanged = target.kind == ModelKind.CANARY && this.language != language
-        if (sameThreads && !hotwordChanged && !langChanged) {
-            this.language = language
-            loadError = null
-            return true
+        if (!needsRebuild(recognizer != null, spec?.id, this.threads, this.language, target, threads, language)) {
+            synchronized(lock) {
+                if (!needsRebuild(recognizer != null, spec?.id, this.threads, this.language, target, threads, language)) {
+                    this.language = language
+                    this.hotwords = hotwords
+                    loadError = null
+                    return true
+                }
+            }
         }
 
         synchronized(lock) {
@@ -142,12 +145,14 @@ class SherpaEngine {
             }
 
             ModelKind.QWEN -> {
+                // Qwen3-ASR 在 sherpa-onnx 2.0.3 支持 per-stream setOption("hotwords", ...)，
+                // 构建期置空，避免清空提示词后仍残留旧热词；每次推理按当前 hotwords 注入。
                 val cfg = OfflineQwen3AsrModelConfig(
                     convFrontend = p("conv_frontend.onnx"),
                     encoder = p("encoder.int8.onnx"),
                     decoder = p("decoder.int8.onnx"),
                     tokenizer = File(dir, "tokenizer").absolutePath,
-                    hotwords = hotwords
+                    hotwords = ""
                 )
                 modelConfig = OfflineModelConfig(
                     qwen3Asr = cfg,
@@ -189,21 +194,26 @@ class SherpaEngine {
 
     /**
      * 同步推理。返回 (文本, 耗时ms)。未就绪时返回空文本。
-     * Cohere/Whisper 的语言用 per-stream setOption 生效；Canary 的语言在构建期固定。
+     * Cohere/Whisper 的语言与 Qwen 的热词走 per-stream setOption 即时生效；Canary 的语言在构建期固定。
      */
     fun transcribe(samples: FloatArray): Pair<String, Long> {
-        val rec = recognizer ?: return "" to 0L
         if (samples.isEmpty()) return "" to 0L
-        val kind = spec?.kind
-        val hw = hotwords
         return synchronized(lock) {
+            val rec = recognizer ?: return "" to 0L
+            val kind = spec?.kind
             val t0 = System.currentTimeMillis()
-            var stream = rec.createStream()
+            val stream = rec.createStream()
             try {
                 if (kind == ModelKind.COHERE || kind == ModelKind.WHISPER) {
                     val lang = language
                     if (lang.isNotBlank()) {
                         runCatching { stream.setOption("language", lang) }
+                    }
+                }
+                if (kind == ModelKind.QWEN) {
+                    val hw = hotwords
+                    if (hw.isNotBlank()) {
+                        runCatching { stream.setOption("hotwords", hw) }
                     }
                 }
                 stream.acceptWaveform(samples, 16000)
@@ -245,5 +255,26 @@ class SherpaEngine {
         )
         // 同上：VAD 模型已复制到 filesDir（绝对路径），assetManager 必须为 null
         return Vad(null, cfg)
+    }
+
+    companion object {
+        /**
+         * 判断配置变更是否需要重建 OfflineRecognizer（纯逻辑，便于 JVM 单测）。
+         * - Cohere / Whisper 语言、Qwen 热词均走 per-stream setOption，无需重建；
+         * - Canary 语言是构建期参数（srcLang/tgtLang），改语言必须重建；
+         * - 模型或线程数变化，或尚未创建 recognizer 时必须重建。
+         */
+        internal fun needsRebuild(
+            hasRecognizer: Boolean,
+            currentModelId: String?,
+            currentThreads: Int,
+            currentLanguage: String,
+            target: ModelSpec,
+            threads: Int,
+            language: String
+        ): Boolean {
+            if (!hasRecognizer || currentModelId != target.id || currentThreads != threads) return true
+            return target.kind == ModelKind.CANARY && currentLanguage != language
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.yg.frenchasr.cloud
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import com.yg.frenchasr.core.MtDecode
 import com.yg.frenchasr.core.NllbBpe
 import com.yg.frenchasr.core.SpmUnigram
 import java.io.File
@@ -15,8 +16,8 @@ import kotlin.concurrent.withLock
  * 纯端侧离线翻译引擎（ONNX Runtime）。
  *
  * 两条链路：
- *  - [Engine.OPUS]：opus-mt-fr-en → opus-mt-en-zh 两段级联。合计量化后约 130 MB，句子级 ~1 s。
- *  - [Engine.NLLB]：NLLB-200-distilled-600M 单跳 fr→zh。量化后约 620 MB，句级 ~1.5–3 s。
+ *  - [Engine.OPUS]：opus-mt-fr-en → opus-mt-en-zh 两段级联。合计量化后约 282 MB，句子级 ~1 s。
+ *  - [Engine.NLLB]：NLLB-200-distilled-600M 单跳多语（默认 fr→zh）。量化后约 1.1 GB，句级 ~1.5–3 s。
  *
  * 解码是「无 KV-cache 的整序列重算 + 贪心」，配了三条硬约束（重复惩罚 / 句末标点早停 / ASS 标签截断），
  * 因为量化后的 logits 在 EOS 与句号之间很接近，不加约束会一直吐「。。。。」。
@@ -25,8 +26,8 @@ class OrtMt(private val modelsRoot: File) {
 
     enum class Engine(val id: String, val label: String, val short: String) {
         NONE("none", "关闭", "关闭"),
-        OPUS("opus", "OPUS-MT 两段 fr→en→zh（≈130 MB）", "OPUS"),
-        NLLB("nllb", "NLLB-600M 单跳 fr→zh（≈620 MB）", "NLLB"),
+        OPUS("opus", "OPUS-MT 两段 fr→en→zh（≈282 MB）", "OPUS"),
+        NLLB("nllb", "NLLB-600M 单跳多语（≈1.1 GB）", "NLLB"),
         ;
 
         companion object {
@@ -116,17 +117,17 @@ class OrtMt(private val modelsRoot: File) {
         try {
             val e = OrtEnvironment.getEnvironment()
             env = e
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(threads.coerceIn(1, 8))
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            when (engine) {
-                Engine.OPUS -> {
-                    stageA = openStage(opusFrEn, opts)
-                    stageB = openStage(opusEnZh, opts)
+            OrtSession.SessionOptions().use { opts ->
+                opts.setIntraOpNumThreads(threads.coerceIn(1, 8))
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                when (engine) {
+                    Engine.OPUS -> {
+                        stageA = openStage(opusFrEn, opts)
+                        stageB = openStage(opusEnZh, opts)
+                    }
+                    Engine.NLLB -> nllb = openNllb(opts)
+                    Engine.NONE -> Unit
                 }
-                Engine.NLLB -> nllb = openNllb(opts)
-                Engine.NONE -> Unit
             }
             loadMs = System.currentTimeMillis() - t0
             true
@@ -155,14 +156,30 @@ class OrtMt(private val modelsRoot: File) {
         return Stage(enc, dec, null, null, bpe, bpe.size)
     }
 
-    fun translate(text: String): Result = lock.withLock {
+    @JvmOverloads
+    fun translate(
+        text: String,
+        srcLang: String = MtDecode.DEFAULT_SRC_LANG,
+        tgtLang: String = MtDecode.DEFAULT_TGT_LANG,
+    ): Result = lock.withLock {
         val t0 = System.currentTimeMillis()
         val src = text.trim()
         if (src.isEmpty()) return Result(false, "", 0, loaded.short, error = "空文本")
         if (loadError != null) return Result(false, "", 0, loaded.short, error = loadError)
+        val resolvedSrc = MtDecode.resolveNllbLang(srcLang, MtDecode.DEFAULT_SRC_LANG)
+        val resolvedTgt = MtDecode.resolveNllbLang(tgtLang, MtDecode.DEFAULT_TGT_LANG)
         return try {
             when (loaded) {
                 Engine.OPUS -> {
+                    if (resolvedSrc != MtDecode.DEFAULT_SRC_LANG || resolvedTgt != MtDecode.DEFAULT_TGT_LANG) {
+                        return Result(
+                            false,
+                            "",
+                            System.currentTimeMillis() - t0,
+                            "OPUS",
+                            error = "OPUS-MT 仅支持 fr→zh（当前请求 $resolvedSrc→$resolvedTgt），多语种请使用 NLLB",
+                        )
+                    }
                     // Marian 的 decoder_start_token_id 从 config.json 读进来，落在 spm_*.json 的 pad 字段
                     // （fr-en 是 59513、en-zh 是 65000）。SP 自己的 pad_id() 是 -1，不能用。
                     // 起始写 0 (= </s>) 也能出词，但偏离训练分布，实测会出现半句截断与重复字。
@@ -171,7 +188,10 @@ class OrtMt(private val modelsRoot: File) {
                     val en = runStage(a, src, a.tgt!!.padId, null, maxNew = 40)
                     // en→zh 是弱侧：整句一次性解码会在中途自认为说完（实测只出前半句），
                     // 所以第二段按逗号切分逐段译再拼回去。
-                    val zh = splitClauses(en).joinToString("") { runStage(b, it, b.tgt!!.padId, null, maxNew = 40) }
+                    val zh = MtDecode.joinClauses(
+                        MtDecode.splitClauses(en).map { runStage(b, it, b.tgt!!.padId, null, maxNew = 40) },
+                        MtDecode.DEFAULT_TGT_LANG,
+                    )
                     Result(true, zh, System.currentTimeMillis() - t0, "OPUS", intermediate = en)
                 }
                 Engine.NLLB -> {
@@ -180,10 +200,13 @@ class OrtMt(private val modelsRoot: File) {
                     // 分句同理：整句解码会漏掉逗号后的从句（实测 `Le dossier d'AMM ... , et nous
                     // surveillons un effet indésirable rare.` 只出「据说,AMM病例于3月份提交」）。
                     val z = nllb ?: return Result(false, "", 0, "NLLB", error = "NLLB 模型未加载")
-                    val zh = splitClauses(src).joinToString("") {
-                        runStage(z, it, z.bpe!!.eosId, "zho_Hans", maxNew = 48, srcLang = "fra_Latn")
-                    }
-                    Result(true, zh, System.currentTimeMillis() - t0, "NLLB")
+                    val out = MtDecode.joinClauses(
+                        MtDecode.splitClauses(src).map {
+                            runStage(z, it, z.bpe!!.eosId, resolvedTgt, maxNew = 48, srcLang = resolvedSrc)
+                        },
+                        resolvedTgt,
+                    )
+                    Result(true, out, System.currentTimeMillis() - t0, "NLLB")
                 }
                 Engine.NONE -> Result(false, "", 0, "none", error = "未选择本地引擎")
             }
@@ -202,31 +225,40 @@ class OrtMt(private val modelsRoot: File) {
         srcLang: String? = null,
     ): String {
         val e = env!!
+        val traceHook = trace
         val ids: IntArray = if (stage.bpe != null) stage.bpe.encode(text, srcLang) else stage.src!!.encode(text)
         if (ids.isEmpty()) return ""
-        trace?.invoke("MT_DBG src=${text.take(28)} n=${ids.size} ids=${ids.take(10)}")
+        if (traceHook != null) {
+            traceHook("MT_DBG src=${text.take(28)} n=${ids.size} ids=${ids.take(10)}")
+        }
         val n = ids.size
         val idArr = LongArray(n) { ids[it].toLong() }
         val maskArr = LongArray(n) { 1L }
+        val encShape = longArrayOf(1, n.toLong())
 
-        val encOut = stage.enc.run(
-            mapOf(
-                "input_ids" to OnnxTensor.createTensor(e, LongBuffer.wrap(idArr), longArrayOf(1, n.toLong())),
-                "attention_mask" to OnnxTensor.createTensor(e, LongBuffer.wrap(maskArr), longArrayOf(1, n.toLong())),
-            )
-        )
-        val hidden = encOut.use { out ->
-            @Suppress("UNCHECKED_CAST")
-            val arr = out[0].value as Array<Array<FloatArray>>
-            val len = arr[0].size
-            val dim = arr[0][0].size
-            val flat = FloatArray(len * dim)
-            for (i in 0 until len) System.arraycopy(arr[0][i], 0, flat, i * dim, dim)
-            Triple(flat, len, dim)
+        val hidden = OnnxTensor.createTensor(e, LongBuffer.wrap(idArr), encShape).use { inputIdsTensor ->
+            OnnxTensor.createTensor(e, LongBuffer.wrap(maskArr), encShape).use { attentionMaskTensor ->
+                stage.enc.run(
+                    mapOf(
+                        "input_ids" to inputIdsTensor,
+                        "attention_mask" to attentionMaskTensor,
+                    )
+                ).use { out ->
+                    val t = out[0] as OnnxTensor
+                    val shape = t.info.shape
+                    val len = shape[1].toInt()
+                    val dim = shape[2].toInt()
+                    val fb = t.floatBuffer
+                    val total = len * dim
+                    val flat = if (fb.hasArray() && fb.arrayOffset() == 0 && fb.array().size == total) {
+                        fb.array()
+                    } else {
+                        FloatArray(total).also { fb.get(it) }
+                    }
+                    Triple(flat, len, dim)
+                }
+            }
         }
-        val hiddenTensor = OnnxTensor.createTensor(e, FloatBuffer.wrap(hidden.first), longArrayOf(1, hidden.second.toLong(), hidden.third.toLong()))
-        trace?.invoke("MT_DBG hid len=${hidden.second} dim=${hidden.third} v=${hidden.first.take(3)}")
-        val maskTensor = OnnxTensor.createTensor(e, LongBuffer.wrap(maskArr), longArrayOf(1, n.toLong()))
 
         val seq = ArrayList<Long>(maxNew + 2)
         seq.add(startId.toLong())
@@ -235,76 +267,72 @@ class OrtMt(private val modelsRoot: File) {
         }
 
         val outputs = ArrayList<Long>(maxNew)
+        val singleToken = IntArray(1)
+        var logitsBuf: FloatArray? = null
         var stop = "max"
-        for (step in 0 until maxNew) {
-            val cur = LongArray(seq.size) { seq[it] }
-            val res = stage.dec.run(
-                mapOf(
-                    "decoder_input_ids" to OnnxTensor.createTensor(e, LongBuffer.wrap(cur), longArrayOf(1, cur.size.toLong())),
-                    "encoder_hidden_states" to hiddenTensor,
-                    "encoder_attention_mask" to maskTensor,
-                )
-            )
-            val logits: FloatArray = res.use { out ->
-                @Suppress("UNCHECKED_CAST")
-                val v = out[0].value as Array<Array<FloatArray>>
-                v[0][v[0].size - 1]
+
+        OnnxTensor.createTensor(
+            e,
+            FloatBuffer.wrap(hidden.first),
+            longArrayOf(1, hidden.second.toLong(), hidden.third.toLong()),
+        ).use { hiddenTensor ->
+            if (traceHook != null) {
+                traceHook("MT_DBG hid len=${hidden.second} dim=${hidden.third} v=${hidden.first.take(3)}")
             }
-            // 重复惩罚（最近 8 个 token）
-            for (k in maxOf(0, outputs.size - 8) until outputs.size) {
-                val t = outputs[k].toInt()
-                if (t in logits.indices) logits[t] = if (logits[t] > 0) logits[t] / 1.15f else logits[t] * 1.15f
-            }
-            var best = 0
-            for (i in logits.indices) if (logits[i] > logits[best]) best = i
-            if (step == 0) {
-                val top = logits.indices.sortedByDescending { logits[it] }.take(3)
-                trace?.invoke("MT_DBG step0 top=${top.map { "$it:${"%.3f".format(logits[it])}" }} start=$startId")
-            }
-            if (best == stage.tgtOrBpeEos()) { stop = "eos"; break }
-            outputs.add(best.toLong())
-            seq.add(best.toLong())
-            if (outputs.size > 4) {
-                val txt = decodeIds(stage, outputs)
-                if (txt.endsWith("。") || txt.endsWith(".") || txt.endsWith("？") || txt.endsWith("?")) { stop = "punct"; break }
-                if (txt.contains("{")) { stop = "ass"; break }
+            OnnxTensor.createTensor(e, LongBuffer.wrap(maskArr), encShape).use { maskTensor ->
+                for (step in 0 until maxNew) {
+                    val cur = LongArray(seq.size) { seq[it] }
+                    val decShape = longArrayOf(1, cur.size.toLong())
+                    val (logits, vocab) = OnnxTensor.createTensor(e, LongBuffer.wrap(cur), decShape).use { decInputTensor ->
+                        stage.dec.run(
+                            mapOf(
+                                "decoder_input_ids" to decInputTensor,
+                                "encoder_hidden_states" to hiddenTensor,
+                                "encoder_attention_mask" to maskTensor,
+                            )
+                        ).use { out ->
+                            val t = out[0] as OnnxTensor
+                            val shape = t.info.shape
+                            val seqLen = shape[1].toInt()
+                            val vocabSize = shape[2].toInt()
+                            val buf = logitsBuf?.takeIf { it.size == vocabSize } ?: FloatArray(vocabSize).also { logitsBuf = it }
+                            if (seqLen > 0 && vocabSize > 0) {
+                                val fb = t.floatBuffer
+                                fb.position((seqLen - 1) * vocabSize)
+                                fb.get(buf, 0, vocabSize)
+                            }
+                            buf to vocabSize
+                        }
+                    }
+                    if (vocab <= 0) { stop = "empty"; break }
+
+                    // 重复惩罚（最近 8 个 token）+ argmax
+                    val best = MtDecode.applyRepeatPenaltyAndArgmax(logits, outputs, vocab)
+                    if (step == 0 && traceHook != null) {
+                        val top = MtDecode.top3Indices(logits, vocab)
+                        traceHook("MT_DBG step0 top=${top.map { "$it:${"%.3f".format(logits[it])}" }} start=$startId")
+                    }
+                    if (best == stage.tgtOrBpeEos()) { stop = "eos"; break }
+                    outputs.add(best.toLong())
+                    seq.add(best.toLong())
+                    singleToken[0] = best
+                    val tokenText = decodeSingle(stage, singleToken)
+                    val reason = MtDecode.shouldStopOnToken(tokenText, outputs.size)
+                    if (reason != null) { stop = reason.tag; break }
+                }
             }
         }
 
-        hiddenTensor.close()
-        maskTensor.close()
-        var out = decodeIds(stage, outputs)
-        out = out.replace(Regex("\\{[^{}]*\\}"), "")
-        // 截断点常正落在 '{' 上（"... 举行 {\"），这不是闭合标签，正则匹配不到，单独砍掉。
-        val brace = out.indexOf('{')
-        if (brace >= 0) out = out.substring(0, brace)
-        out = out.replace("}", " ").replace(Regex("\\s+"), " ").trim().trim(',', '，', '、', '-').trim()
-        return out
+        if (traceHook != null) {
+            traceHook("MT_DBG stop=$stop n=${outputs.size}")
+        }
+        return MtDecode.cleanOutput(decodeIds(stage, outputs))
     }
 
     private fun Stage.tgtOrBpeEos(): Int = bpe?.eosId ?: tgt!!.eosId
 
-    /**
-     * 按逗号/分号/冒号把长句切成分句。
-     *
-     * NLLB-600M 与 en→zh 的 Marian 都是「句子级」训练出来的，遇到逗号多的长句时贪心解码
-     * 会在中途就预测 </s>，把后半句整个丢掉。切段后逐段解，内容能保住，总耗时也几乎不变
-     * （每段都短，decoder 步数之和接近原句）。太短的片段（<12 字符）跟后一段合并，避免
-     * 把 `Oui,` 拆出来单独译。
-     */
-    private fun splitClauses(text: String, minLen: Int = 12): List<String> {
-        val parts = text.split(Regex("(?<=[,;:，；：])\\s+")).filter { it.isNotBlank() }
-        if (parts.size <= 1) return listOf(text)
-        val merged = ArrayList<String>(parts.size)
-        for (p in parts) {
-            if (merged.isNotEmpty() && merged.last().length < minLen) {
-                merged[merged.size - 1] = merged.last().trimEnd() + " " + p.trimStart()
-            } else {
-                merged.add(p)
-            }
-        }
-        return if (merged.isEmpty()) listOf(text) else merged
-    }
+    private fun decodeSingle(stage: Stage, singleToken: IntArray): String =
+        if (stage.bpe != null) stage.bpe.decode(singleToken) else stage.tgt!!.decode(singleToken)
 
     private fun decodeIds(stage: Stage, ids: List<Long>): String {
         val arr = IntArray(ids.size) { ids[it].toInt() }

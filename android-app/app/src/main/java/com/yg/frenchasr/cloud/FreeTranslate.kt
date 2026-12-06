@@ -3,19 +3,21 @@ package com.yg.frenchasr.cloud
 import com.yg.frenchasr.core.AsrSettings
 import com.yg.frenchasr.core.FreeTranslateParse
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.URL
 
 /**
  * 免 Key 的翻译通道（Google 网页端点 / MyMemory）。
  * 复用 [GeminiClient.Result] / [GeminiClient.Probe] 作为返回结构，界面层不用区分引擎。
- * 这两家只给译文，不纠错，所以 correctedSource 恒为空串。
+ * 这两家只给译文，不纠错，所以 correctedSource 恒为空串。连接与代理构建走 [HttpClient]。
  */
 class FreeTranslate {
+
+    /** 这两家都按浏览器请求才给 JSON，头固定，不必每个调用点重复 */
+    private val headers = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; Android 14) FrenchAsrWorkbench/1.0",
+        "Accept" to "application/json, text/plain, */*"
+    )
 
     suspend fun translate(text: String, settings: AsrSettings): GeminiClient.Result =
         withContext(Dispatchers.IO) {
@@ -51,7 +53,7 @@ class FreeTranslate {
                     lastErr = "HTTP $status: " + body.take(180)
                     if (status !in listOf(408, 429, 500, 502, 503, 504, -1)) break
                 }
-                if (attempt < 2) Thread.sleep(1200)
+                if (attempt < 2) delay(GeminiClient.RETRY_DELAY_MS)
             }
             GeminiClient.Result(
                 ok = false,
@@ -103,29 +105,6 @@ class FreeTranslate {
         return get(url, settings.proxyUrl)
     }
 
-    private fun get(url: String, proxyUrl: String): Pair<Int, String> {
-        val conn = open(url, proxyUrl)
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 15000
-        conn.readTimeout = 15000
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) FrenchAsrWorkbench/1.0")
-        conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
-        conn.disconnect()
-        return code to text
-    }
-
-    private fun open(url: String, proxyUrl: String): HttpURLConnection {
-        val u = URL(url)
-        if (proxyUrl.isBlank()) return u.openConnection() as HttpURLConnection
-        val normalized = if (proxyUrl.contains("://")) proxyUrl else "http://$proxyUrl"
-        val uri = runCatching { java.net.URI(normalized) }.getOrNull()
-        val host = uri?.host ?: normalized.substringAfter("://").substringBefore(":").substringBefore("/")
-        val uriPort = uri?.port ?: -1
-        val port = if (uriPort > 0) uriPort else 8080
-        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
-        return u.openConnection(proxy) as HttpURLConnection
-    }
+    private fun get(url: String, proxyUrl: String): Pair<Int, String> =
+        HttpClient.get(url = url, proxyUrl = proxyUrl, headers = headers)
 }

@@ -77,14 +77,14 @@
         → updateModelCard()（立即改 UI，显示 loading）
         → reloadModel()（后台线程）
               → SherpaEngine.ensure(modelId, modelsRoot, threads, language, hotwords, null)
-                    sameModel && sameThreads && !hotwordChanged && !langChanged ?
-                        → 只更新 language 字段（Cohere/Whisper 走 per-stream，瞬时）
+                    sameModel && sameThreads && !langChanged ?
+                        → 只更新 language / hotwords 字段（Cohere/Whisper 语言与 Qwen 热词均走 per-stream，瞬时）
                         → 返回 true
                     否则：release() → System.gc() → build() → 新的 recognizer
               → 回调主线程：setState("已就绪"/"失败")、rebuildPipeline()
 ```
 
-- `hotwordChanged` 只对 Qwen 有意义（热词是 `from_qwen3_asr` 的构建期参数）。
+- Qwen 热词走 per-stream `stream.setOption("hotwords", ...)`，构建期置空，改提示词即时生效、不重建。
 - `langChanged` 只对 Canary 有意义（`srcLang`/`tgtLang` 也是构建期参数）。
 - 线程数变化一定重建（`numThreads` 在构建期定死）。
 - 重建期间 `Pipeline` 仍在收音频：`transcribe` 发现 `recognizer == null` 会返回空串并跳过定稿（不崩、不写脏数据）。

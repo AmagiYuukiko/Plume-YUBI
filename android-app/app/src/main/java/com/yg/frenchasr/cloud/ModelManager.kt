@@ -7,6 +7,7 @@ import com.yg.frenchasr.core.ModelSpecs
 import com.yg.frenchasr.core.TarBz2
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
@@ -55,11 +56,11 @@ class ModelManager(private val ctx: Context) {
 
     fun urlOf(spec: ModelSpec): String = BASE + spec.dirNames.first().removeSuffix("/") + ".tar.bz2"
 
-    class Job(private val spec: ModelSpec, private val task: () -> Unit) {
+    class Job(private val spec: ModelSpec, private val task: (Job) -> Unit) {
         private val cancelled = AtomicBoolean(false)
         private var thread: Thread? = null
         fun start(): Job {
-            thread = Thread({ if (!cancelled.get()) task() }, "model-dl-${spec.id}").apply {
+            thread = Thread({ if (!cancelled.get()) task(this@Job) }, "model-dl-${spec.id}").apply {
                 isDaemon = true
                 start()
             }
@@ -77,6 +78,7 @@ class ModelManager(private val ctx: Context) {
     /**
      * 下载 + 解压。onProgress(已下载字节, 总字节, 速度文本, 阶段文本)。
      * 断点续传：保留 .part 文件，下次用 Range 续传。
+     * 用户取消时：立刻断开连接、保留 .part，并以「已取消」而非「失败」收尾。
      */
     fun download(
         spec: ModelSpec,
@@ -85,36 +87,58 @@ class ModelManager(private val ctx: Context) {
     ): Job {
         val target = File(downloadDir, "${spec.id}.tar.bz2")
         val part = File(downloadDir, "${spec.id}.tar.bz2.part")
-        return Job(spec) {
+        return Job(spec) { job ->
             var ok = false
             var msg = ""
             try {
                 onProgress(0, 0, "", "连接中…")
-                fetchResumable(urlOf(spec), part, onProgress)
-                part.renameTo(target)
-                onProgress(target.length(), target.length(), "", "解压中…")
-                TarBz2.extract(target, root)
-                target.delete()
-                val st = status(spec)
-                ok = st.state == State.READY
-                msg = if (ok) "已就绪：${Fmt.mb(st.bytes)}" else "解压完成但缺少必需文件"
+                val finished = fetchResumable(urlOf(spec), part, onProgress) { job.isCancelled() }
+                if (!finished) {
+                    msg = "已取消（已下载 ${Fmt.mb(part.length())}，下次可继续）"
+                } else {
+                    if (!part.renameTo(target)) {
+                        throw IOException("重命名失败：${part.absolutePath} → ${target.absolutePath}（目标已存在或无写权限）")
+                    }
+                    onProgress(target.length(), target.length(), "", "解压中…")
+                    TarBz2.extract(target, root)
+                    target.delete()
+                    val st = status(spec)
+                    ok = st.state == State.READY
+                    msg = if (ok) "已就绪：${Fmt.mb(st.bytes)}" else "解压完成但缺少必需文件"
+                }
             } catch (t: Throwable) {
-                msg = t.message ?: t.javaClass.simpleName
+                // 取消时线程会被 interrupt，读循环/连接抛出的异常不算「失败」
+                msg = if (job.isCancelled()) {
+                    "已取消（已下载 ${Fmt.mb(part.length())}，下次可继续）"
+                } else {
+                    t.message ?: t.javaClass.simpleName
+                }
             }
             onDone(ok, msg)
         }
     }
 
+    /**
+     * Range 续传下载到 [part]。
+     * @param isCancelled 取消检查：每次读循环都查一次，取消后立即退出并保留已下载的字节
+     * @return true 表示文件已完整落盘；false 表示被用户取消
+     */
     private fun fetchResumable(
         url: String,
         part: File,
-        onProgress: (Long, Long, String, String) -> Unit
-    ) {
+        onProgress: (Long, Long, String, String) -> Unit,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
         var existing = if (part.exists()) part.length() else 0L
         var conn = openRange(url, existing)
-        if (conn.responseCode == 416) {
+        if (isCancelled()) {
             conn.disconnect()
-            return
+            return false
+        }
+        if (conn.responseCode == 416) {
+            // 请求的 Range 越界：说明 .part 已经覆盖整个文件
+            conn.disconnect()
+            return true
         }
         if (conn.responseCode != 206 && existing > 0) {
             part.delete()
@@ -126,26 +150,41 @@ class ModelManager(private val ctx: Context) {
         val t0 = System.currentTimeMillis()
         var downloaded = existing
         var lastReport = 0L
-        conn.inputStream.use { input ->
-            FileOutputStream(part, true).use { out ->
-                val buf = ByteArray(256 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    downloaded += n
-                    val now = System.currentTimeMillis()
-                    if (now - lastReport > 400) {
-                        val dt = (now - t0) / 1000.0
-                        val speed = if (dt > 0) Fmt.speed((downloaded - existing) / dt) else ""
-                        onProgress(downloaded, total, speed, "下载中…")
-                        lastReport = now
+        var cancelled = false
+        try {
+            conn.inputStream.use { input ->
+                FileOutputStream(part, true).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        // 取消检查必须在每次读之前：read() 可能阻塞到 readTimeout
+                        if (isCancelled()) {
+                            cancelled = true
+                            break
+                        }
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        downloaded += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport > 400) {
+                            val dt = (now - t0) / 1000.0
+                            val speed = if (dt > 0) Fmt.speed((downloaded - existing) / dt) else ""
+                            onProgress(downloaded, total, speed, "下载中…")
+                            lastReport = now
+                        }
                     }
                 }
             }
+        } finally {
+            // 无论正常结束还是取消/异常，都断开连接，别让 socket 继续占着
+            conn.disconnect()
         }
-        conn.disconnect()
+        if (cancelled) {
+            onProgress(downloaded, total, "", "已取消，已下载部分已保留")
+            return false
+        }
         onProgress(downloaded, total, "", "下载完成")
+        return true
     }
 
     private fun openRange(url: String, from: Long): HttpURLConnection {

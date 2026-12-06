@@ -5,8 +5,12 @@ config/parakeet_hotwords.txt
 .env
 .env.*
 
-# Android SDK 路径、JDK 路径（每台机器不同）
+# Android SDK 路径、JDK 路径与发布签名密钥（每台机器不同，绝不入库）
 android-app/local.properties
+android-app/keystore.properties
+*.jks
+*.keystore
+.DS_Store
 android-app/.gradle/
 android-app/.kotlin/
 android-app/.idea/
