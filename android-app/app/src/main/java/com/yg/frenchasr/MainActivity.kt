@@ -19,7 +19,6 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
@@ -53,18 +52,21 @@ import com.yg.frenchasr.core.FreeTranslateParse
 import com.yg.frenchasr.core.Hotwords
 import com.yg.frenchasr.core.LangDecision
 import com.yg.frenchasr.core.LangPolicy
-import com.yg.frenchasr.core.ModelSpec
-import com.yg.frenchasr.core.ModelSpecs
 import com.yg.frenchasr.core.Prefs
 import com.yg.frenchasr.core.SrtExport
 import com.yg.frenchasr.core.Ui
+import com.yg.frenchasr.ui.ModelDialogView
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 
 class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
@@ -84,6 +86,8 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
     private var settings: AsrSettings = AsrSettings()
     private val finals = ArrayList<FinalLine>()
+    /** 在途翻译协程：清空定稿 / 退出时要一起取消，否则取消后还会把旧译文写回列表 */
+    private val translateJobs = CopyOnWriteArrayList<Job>()
     private var seq = 0
     private var audioSec = 0.0
     private var modelLoading = false
@@ -137,6 +141,14 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private var navIcons: List<ImageView> = emptyList()
     private var navLabels: List<TextView> = emptyList()
     private var currentPage = 0
+    private lateinit var modelDialog: ModelDialogView
+
+    /** applySettingsToUi() 回填控件期间为 true：此时监听器不该弹隐私确认、也不该重复存盘 */
+    private var syncingUi = false
+    /** 撤销引擎下拉选择时用，避免 setSelection 触发自己的回调又弹一次确认 */
+    private var suppressEnginePick = false
+    /** 上一次的 VAD 说话状态：只有翻转时才刷底色/字色，省掉每帧一次的 setBackgroundResource */
+    private var lastSpeaking: Boolean? = null
 
     private val ui = Handler(Looper.getMainLooper())
     private val targetCodes = Gemini.TARGETS.keys.toList()
@@ -168,6 +180,17 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         ortMt = OrtMt(models.root)
         ortMt.trace = { line -> if (autotest) autotestLog(line) }
         settings = prefs.settings
+        modelDialog = ModelDialogView(
+            activity = this,
+            models = models,
+            settings = { settings },
+            onUseModel = { spec ->
+                settings = settings.copy(modelId = spec.id).sanitized()
+                saveSettings(); applySettingsToUi(); updateModelCard(); reloadModel()
+            },
+            onInstalledChanged = { updateModelCard() },
+            onToast = { msg -> toast(msg) }
+        )
 
         bindViews()
         initPages()
@@ -196,6 +219,18 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             tvModelHint.text = "请先在「模型管理」里下载，或用电脑 adb push 到 Android/data/${packageName}/files/models/"
         }
         tvSub.text = "${getString(R.string.app_name)} · ${Build.MANUFACTURER} ${Build.MODEL}"
+
+        // 老版本的 autoTranslate 默认是 true：升级上来如果引擎还是云端、又没确认过授权，
+        // 在这里补一次隐私确认（不同意就关掉自动翻译，而不是让文字悄悄发出去）
+        if (settings.autoTranslate && needsCloudConsent()) {
+            requestCloudConsent { accepted ->
+                if (!accepted) {
+                    settings = settings.copy(autoTranslate = false)
+                    saveSettings()
+                    applySettingsToUi()
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -400,7 +435,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     }
 
     private fun bindModelList() {
-        findViewById<Button>(R.id.btnManageModels).setOnClickListener { showModelDialog() }
+        findViewById<Button>(R.id.btnManageModels).setOnClickListener { modelDialog.show() }
         findViewById<Button>(R.id.btnReloadModel).setOnClickListener { reloadModel() }
         findViewById<Button>(R.id.btnMic).setOnClickListener { toggleMic() }
         findViewById<Button>(R.id.btnFile).setOnClickListener { pickAudioFile() }
@@ -475,47 +510,37 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             if (!hasFocus) applyPrompt()
         }
         swAutoTranslate.setOnCheckedChangeListener { _, v ->
+            // 回填控件时不触发（启动时 autoTranslate 为 true 的老用户不该一进 App 就弹窗）
+            if (syncingUi) return@setOnCheckedChangeListener
+            if (v && needsCloudConsent()) {
+                requestCloudConsent { accepted ->
+                    if (accepted) {
+                        settings = settings.copy(autoTranslate = true)
+                        saveSettings()
+                    } else {
+                        // 回退开关；isChecked=false 会再回调一次本监听器，走下面的普通分支
+                        swAutoTranslate.isChecked = false
+                    }
+                }
+                return@setOnCheckedChangeListener
+            }
             settings = settings.copy(autoTranslate = v)
             saveSettings()
         }
         spEngine.onItemSelectedListener = object : SimpleItemSelected() {
             override fun onSelected(pos: Int) {
-                settings = settings.copy(translateEngine = engineIds[pos])
-                saveSettings()
-                val needsKey = FreeTranslateParse.needsKey(settings.translateEngine)
-                etKey.isEnabled = needsKey
-                spGeminiModel.isEnabled = needsKey
-                etKey.alpha = if (needsKey) 1f else 0.4f
-                spGeminiModel.alpha = if (needsKey) 1f else 0.4f
-                if (FreeTranslateParse.isLocal(settings.translateEngine)) {
-                    val mt = OrtMt.Engine.of(
-                        if (settings.translateEngine == FreeTranslateParse.LOCAL_OPUS) "opus" else "nllb"
-                    )
-                    val installed = ortMt.isInstalled(mt)
-                    val sizeMb = if (installed) ortMt.requiredBytes(mt) / 1048576 else 0
-                    if (installed) {
-                        Ui.statusWithNote(
-                            tvGeminiState,
-                            "本地模型已就位 ${sizeMb} MB",
-                            FreeTranslateParse.hint(settings.translateEngine),
-                            Ui.Tone.OK
-                        )
-                    } else {
-                        Ui.statusWithNote(
-                            tvGeminiState,
-                            "本地模型未安装",
-                            "把电脑上 models/onnx/ 用 adb push 到 Android/data/com.yg.frenchasr/files/models/onnx/",
-                            Ui.Tone.WARN
-                        )
+                if (syncingUi || suppressEnginePick) return
+                val picked = engineIds.getOrNull(pos) ?: return
+                // 引擎切到云端且自动翻译已开：同样要过一次隐私确认，否则用户以为「只转写」
+                if (picked != settings.translateEngine && settings.autoTranslate &&
+                    needsCloudConsent(picked)
+                ) {
+                    requestCloudConsent { accepted ->
+                        if (accepted) applyEngine(picked) else revertEngineSelection()
                     }
-                } else {
-                    Ui.statusWithNote(
-                        tvGeminiState,
-                        FreeTranslateParse.label(settings.translateEngine),
-                        FreeTranslateParse.hint(settings.translateEngine),
-                        Ui.Tone.NEUTRAL
-                    )
+                    return
                 }
+                applyEngine(picked)
             }
         }
         spTarget.onItemSelectedListener = object : SimpleItemSelected() {
@@ -557,6 +582,86 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         prefs.settings = settings
     }
 
+    // ---------------- 翻译引擎 / 隐私 ----------------
+
+    /** 应用一个翻译引擎选择（原 spEngine 回调体，原样搬出来复用） */
+    private fun applyEngine(picked: String) {
+        settings = settings.copy(translateEngine = picked)
+        saveSettings()
+        val needsKey = FreeTranslateParse.needsKey(settings.translateEngine)
+        etKey.isEnabled = needsKey
+        spGeminiModel.isEnabled = needsKey
+        etKey.alpha = if (needsKey) 1f else 0.4f
+        spGeminiModel.alpha = if (needsKey) 1f else 0.4f
+        if (FreeTranslateParse.isLocal(settings.translateEngine)) {
+            val mt = OrtMt.Engine.of(
+                if (settings.translateEngine == FreeTranslateParse.LOCAL_OPUS) "opus" else "nllb"
+            )
+            val installed = ortMt.isInstalled(mt)
+            val sizeMb = if (installed) ortMt.requiredBytes(mt) / 1048576 else 0
+            if (installed) {
+                Ui.statusWithNote(
+                    tvGeminiState,
+                    "本地模型已就位 ${sizeMb} MB",
+                    FreeTranslateParse.hint(settings.translateEngine),
+                    Ui.Tone.OK
+                )
+            } else {
+                Ui.statusWithNote(
+                    tvGeminiState,
+                    "本地模型未安装",
+                    "把电脑上 models/onnx/ 用 adb push 到 Android/data/com.yg.frenchasr/files/models/onnx/",
+                    Ui.Tone.WARN
+                )
+            }
+        } else {
+            Ui.statusWithNote(
+                tvGeminiState,
+                FreeTranslateParse.label(settings.translateEngine),
+                FreeTranslateParse.hint(settings.translateEngine),
+                Ui.Tone.NEUTRAL
+            )
+        }
+    }
+
+    /** 用户在隐私确认里点了取消：把下拉拨回当前设置里的引擎 */
+    private fun revertEngineSelection() {
+        suppressEnginePick = true
+        spEngine.setSelection(
+            engineIds.indexOf(FreeTranslateParse.normalize(settings.translateEngine)).coerceAtLeast(0),
+            false
+        )
+        suppressEnginePick = false
+    }
+
+    /** 选中的是不是「云端引擎且还没确认过授权」 */
+    private fun needsCloudConsent(engineId: String = settings.translateEngine): Boolean {
+        val id = FreeTranslateParse.normalize(engineId)
+        return !FreeTranslateParse.isLocal(id) && !prefs.cloudTranslateConsented
+    }
+
+    /**
+     * 首次开启云端翻译的隐私确认：把「什么会离开手机」说清楚。
+     * 同意 → 记 prefs.cloudTranslateConsented 并执行 [onResult] with true；取消/返回 → false。
+     */
+    private fun requestCloudConsent(onResult: (Boolean) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("开启云端翻译？")
+            .setMessage(
+                "开启云端翻译会将转写文本发送至所选云端服务商（音频本身不上传）。\n\n" +
+                    "当前引擎：${FreeTranslateParse.label(settings.translateEngine)}\n" +
+                    "发送内容：只发送识别出的文字，麦克风 / 导入文件 / 系统内录的音频始终留在本机。\n\n" +
+                    "想全程离线：把翻译引擎换成「本地 OPUS-MT」或「本地 NLLB-600M」，或保持自动翻译关闭。"
+            )
+            .setPositiveButton("同意并继续") { _, _ ->
+                prefs.cloudTranslateConsented = true
+                onResult(true)
+            }
+            .setNegativeButton("取消") { _, _ -> onResult(false) }
+            .setOnCancelListener { onResult(false) }
+            .show()
+    }
+
     // ---------------- 模型 ----------------
 
     private fun updateModelCard() {
@@ -576,7 +681,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         tvModelHint.text = "$sizeText · $langText · 线程 ${settings.threads}"
         tvPromptSupport.text = "提示词支持：" + when (spec.promptSupport) {
             "full" -> "本地热词 + Gemini 上下文（per-stream，即时生效）"
-            "partial" -> "本地热词（Parakeet 需重建）+ Gemini 上下文"
+            "partial" -> "本地热词（改热词需重建）+ Gemini 上下文"
             else -> "仅 Gemini 上下文（该模型本身不支持热词）"
         }
     }
@@ -664,7 +769,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         val list = Hotwords.list(s.prompt)
         tvPromptSupport.text = "提示词支持：" + when (s.model.promptSupport) {
             "full" -> "已注入 ${list.size} 个热词（per-stream，无需重载）"
-            "partial" -> "已注入 ${list.size} 个热词（Parakeet 需重建，自动处理）"
+            "partial" -> "已注入 ${list.size} 个热词（需重建，自动处理）"
             else -> "该模型不支持本地热词，仅用于 Gemini 上下文"
         }
         if (engine.ready && s.model.promptSupport != "none") {
@@ -781,6 +886,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         tvSourceState.text = "未开始"
         pbLevel.progress = 0
         dotVad.setBackgroundResource(R.drawable.bg_dot)
+        lastSpeaking = null  // 强制下一次 onLevel 重新刷状态
     }
 
     private fun stopPipeline() {
@@ -818,7 +924,8 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                 endSec = endSec,
                 text = text,
                 model = spec.short,
-                language = if (settings.kind == com.yg.frenchasr.core.ModelKind.COHERE || settings.kind == com.yg.frenchasr.core.ModelKind.WHISPER) LangPolicy.label(settings.language) else "auto",
+                // 语言徽章统一由 LangPolicy 决定：Cohere 恒锁、Whisper 看开关、Canary 四语、Qwen 恒 auto
+                language = LangPolicy.badge(settings.kind, settings.languageLock, settings.language),
                 inferMs = ms
             )
             finals.add(line)
@@ -831,9 +938,13 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     override fun onLevel(level: Float, speaking: Boolean) {
         runOnUiThread {
             pbLevel.progress = (level.coerceIn(0f, 1f) * 100).toInt()
-            tvVad.text = if (speaking) "说话中" else "静音"
-            tvVad.setTextColor(ContextCompat.getColor(this, if (speaking) R.color.ok else R.color.text_dim))
-            dotVad.setBackgroundResource(if (speaking) R.drawable.bg_dot_on else R.drawable.bg_dot)
+            // 状态没翻转就不碰背景资源：原来每帧都 setBackgroundResource，白白让整条 UI 重绘
+            if (lastSpeaking != speaking) {
+                lastSpeaking = speaking
+                tvVad.text = if (speaking) "说话中" else "静音"
+                tvVad.setTextColor(ContextCompat.getColor(this, if (speaking) R.color.ok else R.color.text_dim))
+                dotVad.setBackgroundResource(if (speaking) R.drawable.bg_dot_on else R.drawable.bg_dot)
+            }
         }
     }
 
@@ -956,7 +1067,8 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         tx.setTextColor(Ui.color(this, R.color.text_dim))
         retry.visibility = View.GONE
         val history = finals.filter { it.id != line.id }.takeLast(settings.contextSentences).map { it.text }
-        lifecycleScope.launch {
+        // LAZY 起跑：先把 Job 记进 translateJobs，再 start()，避免协程秒完时 remove 早于 add
+        val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val engineId = FreeTranslateParse.normalize(settings.translateEngine)
             val r = if (FreeTranslateParse.isLocal(engineId)) {
                 val mt = OrtMt.Engine.of(if (engineId == FreeTranslateParse.LOCAL_OPUS) "opus" else "nllb")
@@ -979,14 +1091,17 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             } else {
                 freeTranslate.translate(line.text, settings)
             }
+            // 协程已被取消（clearFinals / onDestroy）或该条目已被清掉：不许再写回 UI
+            if (!isActive) return@launch
+            val idx = finals.indexOfFirst { it.id == line.id }
+            if (idx < 0) return@launch
             if (r.ok) {
                 tx.setTextColor(Ui.color(this@MainActivity, R.color.text))
                 tx.text = r.translation
                 if (r.correctedSource.isNotBlank() && r.correctedSource.trim() != line.text.trim()) {
                     tx.text = "${r.translation}\n· 纠错：${r.correctedSource}"
                 }
-                val idx = finals.indexOfFirst { it.id == line.id }
-                if (idx >= 0) finals[idx] = finals[idx].copy(translation = r.translation, correctedSource = r.correctedSource)
+                finals[idx] = finals[idx].copy(translation = r.translation, correctedSource = r.correctedSource)
                 tvGeminiState.text = "上次翻译 ${r.ms} ms · ${r.model} → ${r.target}"
                 if (autotest) autotestLog("TRANSLATION ${engineId} ms=${r.ms} src=${line.text.take(40)} mid=${r.correctedSource.take(70)} text=${r.translation.take(80)}")
             } else {
@@ -996,13 +1111,24 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                 if (autotest) autotestLog("TRANSLATION ${engineId} FAILED ${r.error.take(120)}")
             }
         }
+        translateJobs.add(job)
+        job.invokeOnCompletion { translateJobs.remove(job) }
+        job.start()
     }
 
     private fun clearFinals() {
+        // 先砍在途翻译，再清列表：否则慢请求回来会把译文塞进已经清空的界面
+        cancelTranslations()
         finals.clear()
         listFinals.removeAllViews()
         showEmptyFinals(true)
         etDraft.setText("")
+    }
+
+    /** 统一取消所有翻译协程（clearFinals / onDestroy 都走这里） */
+    private fun cancelTranslations() {
+        for (job in translateJobs) job.cancel()
+        translateJobs.clear()
     }
 
     private fun copyAll() {
@@ -1055,6 +1181,16 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
     private fun applySettingsToUi() {
         val s = settings
+        // 回填期间屏蔽「用户操作」语义：不弹云端翻译隐私确认、不重复存盘
+        syncingUi = true
+        try {
+            applySettingsToUiInner(s)
+        } finally {
+            syncingUi = false
+        }
+    }
+
+    private fun applySettingsToUiInner(s: AsrSettings) {
         swRolling.isChecked = s.rollingPreview
         sbPreview.progress = ((s.previewIntervalMs - 200) / 100).coerceIn(0, 13)
         Ui.labelValue(tvPreviewLabel, "草稿间隔", "${s.previewIntervalMs} ms")
@@ -1093,22 +1229,35 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         buildThreadChips()
     }
 
-    private fun startMemLoop() {
-        ui.postDelayed(object : Runnable {
-            override fun run() {
-                tvMem.text = "RSS " + Fmt.mb(readRss())
-                ui.postDelayed(this, 1500)
+    /** 每 1.5 s 刷一次 RSS：读 /proc 放 IO 线程，主线程只负责 setText */
+    private val memTick = object : Runnable {
+        override fun run() {
+            lifecycleScope.launch {
+                val bytes = withContext(Dispatchers.IO) { readRss() }
+                if (::tvMem.isInitialized) tvMem.text = "RSS " + Fmt.mb(bytes)
             }
-        }, 800)
+            ui.postDelayed(this, 1500)
+        }
     }
 
-    private fun readRss(): Long {
-        return runCatching {
-            File("/proc/self/status").readLines()
-                .firstOrNull { it.startsWith("VmRSS:") }
-                ?.trim()?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()?.times(1024) ?: 0L
-        }.getOrDefault(0L)
+    private fun startMemLoop() {
+        ui.postDelayed(memTick, 800)
     }
+
+    /** 正则提到字段里：原来每次轮询都新建一个 Regex，等于每 1.5 s 编译一次 */
+    private val rssSplit = Regex("\\s+")
+
+    /** 只读一行 VmRSS，轻量解析；调用方负责放到 IO 线程 */
+    private fun readRss(): Long = runCatching {
+        val line = File("/proc/self/status").useLines { lines -> lines.firstOrNull { it.startsWith("VmRSS:") } }
+        line?.substringAfter("VmRSS:")
+            ?.trim()
+            ?.split(rssSplit)
+            ?.firstOrNull()
+            ?.toLongOrNull()
+            ?.times(1024)
+            ?: 0L
+    }.getOrDefault(0L)
 
     private fun rssMb(): Long = readRss() / (1024 * 1024)
 
@@ -1123,291 +1272,6 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private fun resetClock() {
         audioSec = 0.0
         seq = 0
-    }
-
-    // ---------------- 模型管理对话框 ----------------
-
-    /** 代码侧统一按钮工厂：颜色/字号/高度全部来自令牌 */
-    private fun uiButton(text: String, primary: Boolean = false, small: Boolean = false): Button =
-        Button(this).apply {
-            this.text = text
-            setBackgroundResource(if (primary) R.drawable.bg_btn_primary else R.drawable.bg_btn)
-            setTextColor(Ui.color(this@MainActivity, if (primary) R.color.on_accent else R.color.text))
-            Ui.textSize(this, R.dimen.fs_body_s)
-            minHeight = Ui.dim(this@MainActivity, if (small) R.dimen.btn_h_sm else R.dimen.btn_h)
-            minWidth = 0
-            stateListAnimator = null
-            Ui.pad(this, 12, 0, 12, 0)
-        }
-
-    private fun showModelDialog() {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            Ui.pad(this, 20, 16, 20, 8)
-        }
-        val intro = TextView(this).apply {
-            text = "四个模型任选一个下载即可，不用全下：想最准用「Cohere」，想省内存用「Canary」，" +
-                "要术语热词用「Qwen」，要事后精修用「Whisper」。卡片上先看标签和体积，点「详情」再看解释。\n" +
-                "下载走 GitHub 直链，支持断点续传，可以随时取消、下次接着下。"
-            setTextColor(Ui.color(this@MainActivity, R.color.text_soft))
-            Ui.textSize(this, R.dimen.fs_body_s)
-            setLineSpacing(Ui.dp(this@MainActivity, 3f).toFloat(), 1f)
-        }
-        box.addView(intro)
-        val title = TextView(this).apply {
-            text = "存放目录：${models.root.absolutePath}"
-            setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_2), 0, 0)
-        }
-        box.addView(title)
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(rows)
-
-        fun refresh() {
-            rows.removeAllViews()
-            // 使用中的模型置顶，其次已下载好的，最后是还没下的
-            val ordered = ModelSpecs.all.sortedWith(
-                compareBy(
-                    { if (it.id == settings.modelId) 0 else 1 },
-                    { if (it.resolve(models.root) != null) 0 else 1 }
-                )
-            )
-            for (spec in ordered) {
-                rows.addView(modelRow(spec) { refresh() })
-            }
-        }
-        refresh()
-
-        // 模型列表较长，放进固定高度的可滚动容器，并常显滚动条
-        val scroller = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = false
-            scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
-            scrollBarSize = (resources.displayMetrics.density * 6).toInt()
-            isFillViewport = true
-            addView(box)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.60f).toInt()
-            )
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("模型管理")
-            .setView(scroller)
-            .setPositiveButton("重新扫描") { _, _ -> refresh(); updateModelCard(); toast("已重新扫描目录") }
-            .setNegativeButton("关闭", null)
-            .show()
-    }
-
-    // 模型卡片：收起时只有「名字 + 标签 + 一行表现」，点「详情」才展开长文案
-    private fun modelRow(spec: ModelSpec, onChange: () -> Unit): View {
-        val st = models.status(spec)
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_card)
-            Ui.pad(this, 16, 14, 16, 14)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Ui.dim(this@MainActivity, R.dimen.space_3)
-            }
-        }
-
-        // ① 名字 + 状态胶囊（同一行，省掉一整行）
-        val head = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-        head.addView(TextView(this).apply {
-            text = spec.label
-            setTextColor(Ui.color(this@MainActivity, R.color.text))
-            Ui.textSize(this, R.dimen.fs_body)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val stateText = when (st.state) {
-            ModelManager.State.READY -> "已就绪"
-            ModelManager.State.PARTIAL -> "不完整"
-            ModelManager.State.MISSING -> "未安装"
-        }
-        val status = TextView(this).apply {
-            setBackgroundResource(if (st.state == ModelManager.State.READY) R.drawable.bg_pill_ok else R.drawable.bg_pill_warn)
-            Ui.pill(this, if (st.state == ModelManager.State.READY) Ui.Tone.OK else Ui.Tone.WARN, stateText)
-            Ui.textSize(this, R.dimen.fs_micro)
-            Ui.pad(this, 8, 3, 8, 3)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = Ui.dim(this@MainActivity, R.dimen.space_2)
-            }
-        }
-        head.addView(status)
-        wrap.addView(head)
-
-        // ② 标签行：最准 / 锁语言 / 3.5GB，扫一眼就能横向对比
-        val tagsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_2), 0, 0)
-        }
-        for (tag in spec.tags) {
-            tagsRow.addView(TextView(this).apply {
-                text = tag
-                setTextColor(Ui.color(this@MainActivity, R.color.accent))
-                Ui.textSize(this, R.dimen.fs_micro)
-                setBackgroundResource(R.drawable.bg_pill_accent)
-                Ui.pad(this, 8, 3, 8, 3)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = Ui.dim(this@MainActivity, R.dimen.space_2) }
-            })
-        }
-        if (spec.id == settings.modelId) {
-            tagsRow.addView(TextView(this).apply {
-                text = "当前"
-                Ui.pill(this, Ui.Tone.OK, "当前")
-                Ui.textSize(this, R.dimen.fs_micro)
-                Ui.pad(this, 8, 3, 8, 3)
-            })
-        }
-        wrap.addView(tagsRow)
-
-        // ③ 一行表现：体积 · 内存 · 是否可锁语言
-        wrap.addView(TextView(this).apply {
-            text = spec.summaryText()
-            setTextColor(Ui.color(this@MainActivity, R.color.text_soft))
-            Ui.textSize(this, R.dimen.fs_body_s)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_2), 0, 0)
-        })
-
-        // ④ 详情开关 + 折叠区
-        val detail = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_2), 0, 0)
-        }
-        detail.addView(TextView(this).apply {
-            text = spec.tagline
-            setTextColor(Ui.color(this@MainActivity, R.color.text_soft))
-            Ui.textSize(this, R.dimen.fs_body_s)
-            setLineSpacing(Ui.dp(this@MainActivity, 2f).toFloat(), 1f)
-        })
-        detail.addView(TextView(this).apply {
-            text = "压缩 ${spec.packedMb} MB → 解压后约 ${spec.unpackedMb} MB · ${spec.ramText()}"
-            setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_1), 0, 0)
-        })
-        detail.addView(TextView(this).apply {
-            text = spec.abilityText()
-            setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_1), 0, 0)
-        })
-        detail.addView(TextView(this).apply {
-            text = spec.note
-            setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_1), 0, 0)
-        })
-        if (spec.ramMb >= 3000) {
-            detail.addView(TextView(this).apply {
-                text = "常驻内存约 ${(spec.ramMb / 1000.0)} GB，8 GB 机型可能被系统杀掉，建议 12 GB 以上再下"
-                setTextColor(Ui.color(this@MainActivity, R.color.warn))
-                Ui.textSize(this, R.dimen.fs_caption)
-                setBackgroundResource(R.drawable.bg_pill_warn)
-                Ui.pad(this, 10, 7, 10, 7)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = Ui.dim(this@MainActivity, R.dimen.space_2)
-                }
-            })
-        }
-
-        val toggle = TextView(this).apply {
-            text = "详情 ▾"
-            setTextColor(Ui.color(this@MainActivity, R.color.accent))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_2), 0, 0)
-            isClickable = true
-            setOnClickListener {
-                val show = detail.visibility != View.VISIBLE
-                detail.visibility = if (show) View.VISIBLE else View.GONE
-                text = if (show) "收起 ▴" else "详情 ▾"
-            }
-        }
-        wrap.addView(toggle)
-        wrap.addView(detail)
-
-        // ⑤ 操作按钮
-        val btns = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_3), 0, 0)
-        }
-        val dlBtn = uiButton(
-            when (st.state) {
-                ModelManager.State.READY -> "重新下载"
-                ModelManager.State.PARTIAL -> "继续下载"
-                ModelManager.State.MISSING -> "下载"
-            },
-            primary = true, small = true
-        )
-        if (st.state != ModelManager.State.READY) {
-            btns.addView(dlBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        } else {
-            btns.addView(uiButton(if (spec.id == settings.modelId) "使用中" else "使用", primary = true, small = true).apply {
-                isEnabled = spec.id != settings.modelId
-                setOnClickListener {
-                    settings = settings.copy(modelId = spec.id).sanitized()
-                    saveSettings(); applySettingsToUi(); updateModelCard(); reloadModel()
-                    onChange()
-                }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            btns.addView(uiButton("删除", small = true).apply {
-                setOnClickListener {
-                    models.delete(spec); onChange(); updateModelCard(); toast("已删除 ${spec.short}")
-                }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = Ui.dim(this@MainActivity, R.dimen.space_2)
-            })
-        }
-        wrap.addView(btns)
-
-        bindDownload(spec, status, dlBtn, onChange)
-        return wrap
-    }
-
-    /** 下载按钮：未开始→下载；下载中→取消；失败→重试；完成后→重新下载 */
-    private fun bindDownload(spec: ModelSpec, statusView: TextView, btn: Button, onChange: () -> Unit) {
-        var job: ModelManager.Job? = null
-        btn.setOnClickListener {
-            val running = job
-            if (running != null) {
-                running.cancel()
-                job = null
-                btn.text = "继续下载"
-                Ui.pill(statusView, Ui.Tone.WARN, "已取消（已下载部分会保留，可续传）")
-                onChange()
-                return@setOnClickListener
-            }
-            btn.text = "取消"
-            Ui.pill(statusView, Ui.Tone.ACCENT, "准备下载…")
-            job = models.download(
-                spec,
-                onProgress = { done, total, speed, stage ->
-                    runOnUiThread {
-                        val pct = if (total > 0) (done * 100 / total) else 0
-                        Ui.pill(statusView, Ui.Tone.ACCENT, "$stage $pct% · ${Fmt.mb(done)} / ${if (total > 0) Fmt.mb(total) else "?"} · $speed")
-                    }
-                },
-                onDone = { ok, msg ->
-                    runOnUiThread {
-                        job = null
-                        btn.text = if (ok) "重新下载" else "重试"
-                        Ui.pill(statusView, if (ok) Ui.Tone.OK else Ui.Tone.ERR, msg)
-                        onChange(); updateModelCard()
-                        if (ok) toast("${spec.short} 已就绪，点「使用」即可切换")
-                    }
-                }
-            ).start()
-        }
     }
 
     // ---------------- 小工具 ----------------
@@ -1443,9 +1307,13 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     }
 
     override fun onDestroy() {
+        cancelTranslations()
         stopAllSources()
         stopPipeline()
+        if (::ortMt.isInitialized) ortMt.close()
         engine.release()
+        // 停掉内存轮询与所有排队中的 UI 回包，Activity 都销毁了不该再有消息跑进来
+        ui.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 

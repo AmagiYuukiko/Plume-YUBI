@@ -14,7 +14,12 @@ data class AsrSettings(
     val languageLock: Boolean = true,
     val language: String = "fr",
     val prompt: String = "",
-    val autoTranslate: Boolean = true,
+    /**
+     * 是否在定稿后自动翻译。
+     * 默认 false：产品卖点是「纯离线」，默认就该是「只转写、不往任何服务商发文字」，
+     * 想要译文自己开（云端引擎首次开启还会弹一次隐私确认，见 MainActivity）。
+     */
+    val autoTranslate: Boolean = false,
     val targetLang: String = "zh",
     val translateEngine: String = FreeTranslateParse.GEMINI,
     val geminiModel: String = Gemini.DEFAULT_MODEL,
@@ -84,7 +89,7 @@ data class AsrSettings(
                 languageLock = b("languageLock", true),
                 language = s("language", "fr"),
                 prompt = s("prompt", ""),
-                autoTranslate = b("autoTranslate", true),
+                autoTranslate = b("autoTranslate", false),
                 targetLang = s("targetLang", "zh"),
                 translateEngine = s("translateEngine", FreeTranslateParse.GEMINI),
                 geminiModel = s("geminiModel", Gemini.DEFAULT_MODEL),

@@ -61,6 +61,8 @@ shared_prefs/french_asr.xml          ← 见下
 
 - `settings_json`：整个 `AsrSettings` 的 JSON（MiniJson 序列化）
 - `gemini_api_key`：明文 API Key（**没有加密**，见 README「已知限制」）
+- `cloud_translate_consented`：bool，默认 `false`。「是否看过并同意把转写文本发到云端服务商」，
+  与 Engine 选择解耦；清 Key / 换引擎都不会自动重置。删掉这一项等于让用户下次开云端翻译时重新确认。
 
 `settings_json` 的键与默认值：
 
@@ -78,7 +80,7 @@ shared_prefs/french_asr.xml          ← 见下
 | `languageLock` | bool | true | 「限制模型推理输出语言」开关 |
 | `language` | string | `fr` | Cohere 支持 14 语；Canary 只 fr/en/es/de；Qwen 忽略 |
 | `prompt` | string | `""` | 对话提示词（术语/场景/说话人） |
-| `autoTranslate` | bool | true | 定稿后自动翻译 |
+| `autoTranslate` | bool | **false** | 定稿后自动翻译；默认关，保持「纯离线」口径（云端引擎开启时会弹一次隐私确认） |
 | `targetLang` | string | `zh` | zh/en/fr/ja/ko/de/es |
 | `geminiModel` | string | `gemini-2.5-flash` | Gemini 模型 id |
 | `translateEngine` | string | `gemini` | `gemini` / `google-free` / `mymemory` / `local-opus` / `local-nllb` |
@@ -100,7 +102,7 @@ shared_prefs/french_asr.xml          ← 见下
 ```xml
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
-    <string name="settings_json">{&quot;modelId&quot;:&quot;cohere-2b&quot;,&quot;threads&quot;:4,&quot;language&quot;:&quot;fr&quot;,&quot;languageLock&quot;:true,&quot;autoTranslate&quot;:true,&quot;translateEngine&quot;:&quot;local-nllb&quot;}</string>
+    <string name="settings_json">{&quot;modelId&quot;:&quot;cohere-2b&quot;,&quot;threads&quot;:4,&quot;language&quot;:&quot;fr&quot;,&quot;languageLock&quot;:true,&quot;autoTranslate&quot;:false,&quot;translateEngine&quot;:&quot;local-nllb&quot;}</string>
 </map>
 ```
 

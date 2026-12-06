@@ -9,7 +9,7 @@
 - 包名 `com.yg.frenchasr`，应用名 `语笔`，当前版本 `1.6.1`（versionCode 9）
 - 单 Activity + 四个页面（转写 / 模型与输入 / 翻译 / 切句与参数），**没有 Fragment / ViewPager / 多 Activity**
 - Kotlin 2.0.21 / AGP 8.7.3 / compileSdk 35 / minSdk 26 / 只打 `arm64-v8a`
-- 代码规模：主代码约 4.7k 行 Kotlin（`MainActivity.kt` 1492 行是大头）+ 约 1k 行单测，9 个套件共 56 个用例
+- 代码规模：主代码约 4.7k 行 Kotlin（`MainActivity.kt` 1360 行，模型管理对话框已拆到 `ui/ModelDialogView.kt` 348 行）+ 约 1.2k 行单测；9 个套件 56 个用例（本页快照）+ 新增 `cloud/HttpClientTest`、`core/SettingsDefaultsTest`，另有并行新增的 `asr/`、`audio/` 套件
 
 ## 1. 三十秒跑起来
 
@@ -39,13 +39,14 @@ android-app/
 ├── AGENTS.md                  ← 你正在读的
 ├── docs/                      ← 架构、文件地图、改造配方、坑、测试、数据布局、机器可读快照
 ├── app/src/main/java/com/yg/frenchasr/
-│   ├── MainActivity.kt         UI 编排 + 权限 + 三种输入源 + 定稿渲染 + 模型对话框（最大文件）
+│   ├── MainActivity.kt         UI 编排 + 权限 + 三种输入源 + 定稿渲染 + 翻译隐私确认（最大文件）
+│   ├── ui/ModelDialogView.kt   模型管理对话框（卡片列表 / 断点下载 / 取消 / 删除 / 切换）
 │   ├── asr/SherpaEngine.kt     模型加载/重建/推理，唯一碰 sherpa-onnx 的地方
 │   ├── asr/Pipeline.kt         VAD 切句 + 双轨（草稿/定稿）+ 单线程 worker
 │   ├── audio/                  Dsp、MicCapture、FileStreamer、PlaybackCapture、CaptureService
-│   ├── cloud/                  OrtMt（端侧翻译）、GeminiClient、FreeTranslate、ModelManager（下载/解压）
+│   ├── cloud/                  OrtMt（端侧翻译）、HttpClient（代理/GET/POST 公共层）、GeminiClient、FreeTranslate、ModelManager（下载/解压）
 │   └── core/                   纯 Kotlin / 可单测：设置、模型表、语言策略、分词器、导出、JSON、UI token
-└── app/src/test/java/com/yg/frenchasr/core/   9 个套件
+└── app/src/test/java/com/yg/frenchasr/{core,cloud,asr,audio}/   单测套件
 ```
 
 详细职责、线程模型、数据流见 `docs/ARCHITECTURE.md`；每个文件一句话说明见 `docs/FILE_MAP.md`。
@@ -74,7 +75,7 @@ android-app/
 
 ## 5. 验证标准（别只看「编译过了」）
 
-1. `:app:testDebugUnitTest` 全绿（56 用例）。
+1. `:app:testDebugUnitTest` 全绿（用例数随套件增长，以 `docs/FILE_MAP.md` 测试表为准）。
 2. `:app:assembleDebug` 成功，`adb install -r` 成功。
 3. 装机后**至少**跑一次「内置法语示例」：四段 VAD 能切出来、草稿滚动、定稿出现、模型标签与语言码正确、译文出现。
 4. `adb logcat` 里没有 `FATAL EXCEPTION`，也没有 `sherpa-onnx: Load ... failed`。

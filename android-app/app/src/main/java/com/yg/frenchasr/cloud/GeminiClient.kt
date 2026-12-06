@@ -4,18 +4,13 @@ import com.yg.frenchasr.core.AsrSettings
 import com.yg.frenchasr.core.Gemini
 import com.yg.frenchasr.core.MiniJson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.URL
-import java.util.concurrent.TimeUnit
 
 /**
  * Gemini REST 调用（纯 HttpURLConnection，不引 okhttp）。
- * 15s 超时；429/5xx/网络错误自动重试 1 次。
+ * 15s 超时；429/5xx/网络错误自动重试 1 次，重试用协程 [delay]（不占住线程）。
+ * 连接与代理构建统一走 [HttpClient]。
  */
 class GeminiClient(private val apiKeyProvider: () -> String) {
 
@@ -77,7 +72,7 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
             }
             lastErr = "HTTP $status: " + body.take(180)
             if (!Gemini.retryable(status)) break
-            if (attempt < 2) Thread.sleep(1200)
+            if (attempt < 2) delay(RETRY_DELAY_MS)
         }
         Result(ok = false, error = lastErr, ms = System.currentTimeMillis() - t0, model = settings.geminiModel, target = settings.targetLang)
     }
@@ -106,33 +101,15 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
         Probe(reachable, reachable, status, ms, msg, proxyDesc, extractText(resp).take(60))
     }
 
-    private fun postJson(url: String, key: String, body: String, proxyUrl: String): Pair<Int, String> {
-        val conn = open(url, proxyUrl)
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        if (key.isNotBlank()) conn.setRequestProperty("x-goog-api-key", key)
-        conn.connectTimeout = 15000
-        conn.readTimeout = 15000
-        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
-        conn.disconnect()
-        return code to text
-    }
-
-    private fun open(url: String, proxyUrl: String): HttpURLConnection {
-        val u = URL(url)
-        if (proxyUrl.isBlank()) return u.openConnection() as HttpURLConnection
-        val normalized = if (proxyUrl.contains("://")) proxyUrl else "http://$proxyUrl"
-        val uri = runCatching { java.net.URI(normalized) }.getOrNull()
-        val host = uri?.host ?: normalized.substringAfter("://").substringBefore(":").substringBefore("/")
-        val uriPort = uri?.port ?: -1
-        val port = if (uriPort > 0) uriPort else 8080
-        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
-        return u.openConnection(proxy) as HttpURLConnection
-    }
+    private fun postJson(url: String, key: String, body: String, proxyUrl: String): Pair<Int, String> =
+        HttpClient.postJson(
+            url = url,
+            body = body,
+            proxyUrl = proxyUrl,
+            headers = buildMap {
+                if (key.isNotBlank()) put("x-goog-api-key", key)
+            }
+        )
 
     /** 从 generateContent 响应里取 candidates[0].content.parts[0].text */
     fun extractText(body: String): String {
@@ -140,5 +117,10 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
         MiniJson.path(root, "candidates", "0", "content", "parts", "0", "text")?.let { return it }
         MiniJson.path(root, "error", "message")?.let { return it }
         return body.take(400)
+    }
+
+    companion object {
+        /** 两次尝试之间的等待，纯协程挂起，不再 Thread.sleep */
+        const val RETRY_DELAY_MS = 1200L
     }
 }

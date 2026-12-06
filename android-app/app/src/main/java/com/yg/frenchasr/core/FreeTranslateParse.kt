@@ -15,10 +15,10 @@ object FreeTranslateParse {
     /** MyMemory 公共翻译 API，免 Key（匿名每天有字符配额） */
     const val MYMEMORY = "mymemory"
 
-    /** 纯端侧 OPUS-MT：法语 → 英语 → 中文 两段级联，约 130 MB，不联网 */
+    /** 纯端侧 OPUS-MT：法语 → 英语 → 中文 两段级联，ONNX int8 合计约 282 MB，不联网 */
     const val LOCAL_OPUS = "local-opus"
 
-    /** 纯端侧 NLLB-600M：法语 → 中文 单跳，约 620 MB，不联网 */
+    /** 纯端侧 NLLB-600M：法语 → 中文 单跳，ONNX int8 约 1.1 GB，不联网 */
     const val LOCAL_NLLB = "local-nllb"
 
     val ENGINE_IDS = listOf(GEMINI, GOOGLE, MYMEMORY, LOCAL_OPUS, LOCAL_NLLB)
@@ -29,8 +29,8 @@ object FreeTranslateParse {
     fun label(id: String): String = when (normalize(id)) {
         GOOGLE -> "Google 翻译（免 Key）"
         MYMEMORY -> "MyMemory（免 Key）"
-        LOCAL_OPUS -> "本地 OPUS-MT（离线，≈130 MB）"
-        LOCAL_NLLB -> "本地 NLLB-600M（离线，≈620 MB）"
+        LOCAL_OPUS -> "本地 OPUS-MT（离线，≈282 MB）"
+        LOCAL_NLLB -> "本地 NLLB-600M（离线，≈1.1 GB）"
         else -> "Gemini（需 Key）"
     }
 

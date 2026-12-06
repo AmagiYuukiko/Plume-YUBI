@@ -6,7 +6,7 @@
 
 | 文件 | 行 | 职责 | 改它的风险 |
 |---|---|---|---|
-| `java/com/yg/frenchasr/MainActivity.kt` | 1492 | 唯一 Activity：`onCreate` 装配 → `initPages()` 四页 → `bindViews/bindSettings/bindModelList` 事件绑定 → 三种输入源 → `Pipeline.Listener` 四个回调 → 定稿渲染与翻译 → 模型管理对话框 → 导出/复制/清空 → 内存与状态轮询 → `autotest` 自检 | 高。改渲染前先看 `core/Ui.kt` 的 token；改设置流必须走 `saveSettings()` |
+| `java/com/yg/frenchasr/MainActivity.kt` | 1360 | 唯一 Activity：`onCreate` 装配 → `initPages()` 四页 → `bindViews/bindSettings/bindModelList` 事件绑定 → 三种输入源 → `Pipeline.Listener` 四个回调 → 定稿渲染与翻译（`translateJobs` 可取消）→ 云端翻译隐私确认 → 导出/复制/清空 → 内存与状态轮询 → `autotest` 自检。模型管理对话框已拆到 `ui/ModelDialogView.kt` | 高。改渲染前先看 `core/Ui.kt` 的 token；改设置流必须走 `saveSettings()`；`applySettingsToUi()` 回填期间 `syncingUi=true`，监听器里别做隐私弹窗/存盘 |
 | `res/layout/activity_main.xml` | 173 | 应用条（`tvTitle/tvSub/tvState`）+ `pageHost`（四个 `<include>`）+ `navBar`（四项各含 icon+label） | 中。ID 是 Kotlin `findViewById` 的契约 |
 | `res/layout/page_transcribe.xml` | 189 | 转写页：英雄区（`etDraft` 草稿、`pbLevel` 电平、`tvInfer/tvRtf/tvMem` 指标、`btnFlush/btnCopy/btnClear/btnTxt/btnSrt`）+ 定稿列表 `listFinals` | 中 |
 | `res/layout/page_models.xml` | 299 | 模型与输入页：模型卡（`tvModel/tvModelHint/btnManageModels/btnReloadModel`）+ 线程 chips `rowThreads` + 输入卡（`btnMic/btnFile/btnSystem/btnSample/btnPickFile/chkPlaySound/spSpeed`）+ 语言与术语卡（`swLangLock/rowLangQuick/spLang/tvLangNote/etPrompt/tvPromptSupport`） | 中 |
@@ -16,6 +16,7 @@
 | `res/values/colors.xml` + `values-night/colors.xml` | 55 / 47 | 亮 / 暗两套语义色（`bg/surface/surface_alt/line/text/text_soft/text_dim/accent/ok/warn/err` 各带 `_soft`） | 低 |
 | `res/values/dimens.xml` | 63 | 间距栅格 `space_1..8`、圆角、控件高度、字号 `fs_*` | 低。字体放大要改这里，不要改样式 |
 | `res/values/strings.xml` | 8 | `app_name`（= `语笔`）、四个 `tab_*` | 低 |
+| `java/com/yg/frenchasr/ui/ModelDialogView.kt` | 348 | 模型管理对话框（从 MainActivity 整块搬出）：`show()` 卡片列表、`modelRow()` 详情折叠、`bindDownload()` 下载/取消/重试、`uiButton()` 按钮工厂。通过 `onUseModel/onInstalledChanged/onToast` 与 Activity 解耦 | 中。文案与 token 与旧对话框逐一对应；不要在这里直接写 `settings`，一律走 `settings()` 回调 |
 | `res/drawable/*` | 11–48 各 | 卡片/按钮/胶囊/字段/电平条背景、四个导航图标、启动图标三层、通知栏小图标 | 改启动图标要同时动 `ic_launcher_background/foreground/monochrome` 与 `mipmap-anydpi-v26/*` |
 
 ## 推理与音频
@@ -35,15 +36,16 @@
 | 文件 | 行 | 职责 |
 |---|---|---|
 | `cloud/OrtMt.kt` | 325 | 端侧翻译：`Engine{NONE,OPUS,NLLB}`、`ensure()` 建会话、`translate()` 编码→encoder→逐 token 解码、`splitClauses()`、`runStage()` 三条硬约束 |
-| `cloud/GeminiClient.kt` | 144 | Gemini REST：`translate()`、`testConnection()`、代理解析（`Proxy.Type.HTTP`）、`extractText()` 从 candidates 里挖文本 |
-| `cloud/FreeTranslate.kt` | 131 | Google 免费端点 / MyMemory REST，同样支持代理与探测 |
-| `cloud/ModelManager.kt` | 168 | 模型下载（Range 续传 `.part`）、解压（委托 `core/TarBz2`）、`Status/Job`、删除、`urlOf` |
+| `cloud/HttpClient.kt` | 127 | 云端 HTTP 公共层：`parseProxy()`（纯函数，单测覆盖）、`toProxy()`、`open()`、`get()`、`postJson()`；GeminiClient 与 FreeTranslate 共用 |
+| `cloud/GeminiClient.kt` | 126 | Gemini REST：`translate()`（429/5xx 重试 1 次，协程 `delay`）、`testConnection()`、`extractText()` 从 candidates 里挖文本；连接走 `HttpClient` |
+| `cloud/FreeTranslate.kt` | 110 | Google 免费端点 / MyMemory REST，同样支持代理与探测；连接走 `HttpClient` |
+| `cloud/ModelManager.kt` | 207 | 模型下载（Range 续传 `.part`、**每轮读循环检查取消**、取消即断开并保留 `.part`）、解压（委托 `core/TarBz2`、`renameTo` 失败抛 `IOException`）、`Status/Job`、删除、`urlOf` |
 
 ## 纯 Kotlin（可单测）
 
 | 文件 | 行 | 职责 |
 |---|---|---|
-| `core/AsrSettings.kt` | 96 | 全部可调参数 + `sanitized()`（线程吸附 1/2/4/6/8、范围钳制、模型/语言校正）+ `toJson/fromJson`；派生 `model/kind/langDecision/engineLanguage/hotwords` |
+| `core/AsrSettings.kt` | 101 | 全部可调参数（`autoTranslate` **默认 false**）+ `sanitized()`（线程吸附 1/2/4/6/8、范围钳制、模型/语言校正）+ `toJson/fromJson`；派生 `model/kind/langDecision/engineLanguage/hotwords` |
 | `core/ModelSpecs.kt` | 163 | 四个模型的注册表：`id/label/short/kind/dirNames/required/packedMb/unpackedMb/ramMb/lockedLanguages/promptSupport/tags/tagline/note` + `resolve/isComplete/sizeText/summaryText/abilityText` |
 | `core/LangPolicy.kt` | 118 | `ModelKind` + 每模型的语言集（`langsFor/quickFor`）+ `lockSupported` + `effective()`（Cohere 恒锁、Whisper 看开关、Canary 恒锁且越界回落 fr、Qwen 不支持）+ `badge()` |
 | `core/SpmUnigram.kt` | 154 | sentencepiece unigram 编码/解码（Marian 用）；**id 取 JSON 的 `v` 字段** |
@@ -54,7 +56,7 @@
 | `core/Hotwords.kt` | 37 | 从提示词里抽热词（切分/过滤 CJK/长度与词数限制/去重/上限 60） |
 | `core/MiniJson.kt` | 173 | 自写 JSON 解析与序列化（不依赖 org.json，便于 JVM 单测） |
 | `core/Ui.kt` | 104 | UI token 出口：`dp/dim/textSize/color`、`Tone`、`pill()`、`chipText()`、`statusWithNote()`、`labelValue()` |
-| `core/Prefs.kt` | 43 | SharedPreferences 封装：`settings_json` + `gemini_api_key` + `maskedKey()` |
+| `core/Prefs.kt` | 53 | SharedPreferences 封装：`settings_json` + `gemini_api_key` + `cloud_translate_consented` + `maskedKey()` |
 | `core/TarBz2.kt` | 39 | `.tar.bz2` 解压（剥顶层目录），纯 JVM |
 
 ## 构建与配置
@@ -85,4 +87,6 @@
 | `core/FreeTranslateParseTest.kt` | 10 | 五引擎 id、`isLocal`、label/hint、URL 与响应解析 |
 | `core/HotwordsTest.kt` | 5 | 切分、术语混排、丢弃规则、逗号连接 |
 | `core/TarBz2Test.kt` | 1 | 真实 tar.bz2 打包→解包→剥顶层目录 |
+| `cloud/HttpClientTest.kt` | 9 | 代理串解析（裸 `host:port`、带 scheme、缺端口、userinfo、畸形串回落直连）与 `Proxy` 构造 |
+| `core/SettingsDefaultsTest.kt` | 5 | `autoTranslate` 默认 false、老 JSON 缺键回落、默认值往返、本地 MT 体积文案对齐 README |
 | `test/resources/` | — | `spm_*.json`、`nllb_vocab.txt`、`nllb_merges.txt`、`tokenizer_fixtures.json`（对拍基准，体积大但必需） |

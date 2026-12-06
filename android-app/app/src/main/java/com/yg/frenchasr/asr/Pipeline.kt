@@ -9,6 +9,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -38,13 +39,13 @@ class Pipeline(
     private val speaking = AtomicBoolean(false)
     private val totalSamples = AtomicLong(0)
     private val previewBusy = AtomicBoolean(false)
-    private val finalBusy = AtomicBoolean(false)
+    private val pendingFinals = AtomicInteger(0)
 
     private var worker: ExecutorService? = null
     private var previewer: ScheduledExecutorService? = null
     private var running = false
 
-    private val minPreviewSamples = (settings.minPreviewSec * 16000).toInt().coerceAtLeast(3200)
+    private val minPreviewSamples = (settings.minPreviewSec * SAMPLE_RATE).toInt().coerceAtLeast(3200)
 
     fun start() {
         if (running) return
@@ -99,42 +100,51 @@ class Pipeline(
     }
 
     private fun submitFinal(samples: FloatArray, startSec: Double) {
-        finalBusy.set(true)
-        val endSec = startSec + samples.size / 16000.0
-        worker?.submit {
-            try {
-                val (text, ms) = engine.transcribe(samples)
-                if (text.isNotBlank()) listener.onFinal(text, startSec, endSec, ms)
-                listener.onInfo("final ${ms}ms RTF ${Fmt.rtf(ms, endSec - startSec)}")
-            } catch (t: Throwable) {
-                listener.onInfo("final 失败：${t.message}")
-            } finally {
-                finalBusy.set(false)
+        val ex = worker ?: return
+        pendingFinals.incrementAndGet()
+        val endSec = startSec + samples.size / SAMPLE_RATE.toDouble()
+        try {
+            ex.submit {
+                try {
+                    val (text, ms) = engine.transcribe(samples)
+                    if (text.isNotBlank()) listener.onFinal(text, startSec, endSec, ms)
+                    listener.onInfo("final ${ms}ms RTF ${Fmt.rtf(ms, endSec - startSec)}")
+                } catch (t: Throwable) {
+                    listener.onInfo("final 失败：${t.message}")
+                } finally {
+                    pendingFinals.decrementAndGet()
+                }
             }
+        } catch (_: Throwable) {
+            pendingFinals.decrementAndGet()
         }
     }
 
     private fun tickPreview() {
-        if (!running || !speaking.get()) return
-        if (previewBusy.get() || finalBusy.get()) return
+        if (!canRunPreview(running, speaking.get(), previewBusy.get(), pendingFinals.get())) return
         val snapshot: FloatArray
         synchronized(bufferedLock) {
             if (bufferedSamples < minPreviewSamples) return
-            snapshot = FloatArray(bufferedSamples)
-            var off = 0
-            for (c in chunks) { System.arraycopy(c, 0, snapshot, off, c.size); off += c.size }
+            snapshot = tailWindow(chunks, MAX_PREVIEW_SAMPLES)
+            if (snapshot.isEmpty()) return
         }
-        previewBusy.set(true)
-        worker?.submit {
-            try {
-                val (text, ms) = engine.transcribe(snapshot)
-                if (text.isNotBlank()) {
-                    listener.onDraft(text, ms, snapshot.size / 16000.0)
+        val ex = worker ?: return
+        if (!previewBusy.compareAndSet(false, true)) return
+        try {
+            ex.submit {
+                try {
+                    if (pendingFinals.get() > 0) return@submit
+                    val (text, ms) = engine.transcribe(snapshot)
+                    if (text.isNotBlank() && pendingFinals.get() == 0) {
+                        listener.onDraft(text, ms, snapshot.size / SAMPLE_RATE.toDouble())
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    previewBusy.set(false)
                 }
-            } catch (_: Throwable) {
-            } finally {
-                previewBusy.set(false)
             }
+        } catch (_: Throwable) {
+            previewBusy.set(false)
         }
     }
 
@@ -145,14 +155,12 @@ class Pipeline(
         var tail = FloatArray(0)
         synchronized(bufferedLock) {
             if (bufferedSamples >= 3200) {
-                tail = FloatArray(bufferedSamples)
-                var off = 0
-                for (c in chunks) { System.arraycopy(c, 0, tail, off, c.size); off += c.size }
+                tail = tailWindow(chunks, Int.MAX_VALUE)
             }
             chunks.clear(); bufferedSamples = 0
         }
         if (tail.isNotEmpty()) {
-            val start = (totalSamples.get() - tail.size).coerceAtLeast(0) / 16000.0
+            val start = (totalSamples.get() - tail.size).coerceAtLeast(0) / SAMPLE_RATE.toDouble()
             submitFinal(tail, start)
         }
     }
@@ -170,5 +178,44 @@ class Pipeline(
         runCatching { worker?.awaitTermination(3, TimeUnit.SECONDS) }
         previewer = null
         worker = null
+    }
+
+    companion object {
+        const val SAMPLE_RATE = 16000
+
+        /** 草稿轨只截取最近 6 秒窗口（96,000 samples），避免长句每 500 ms 全量重解码 */
+        const val MAX_PREVIEW_SAMPLES = 6 * SAMPLE_RATE
+
+        /**
+         * 从分片列表尾部截取最多 [maxSamples] 个采样（纯逻辑，不拷贝被裁掉的头部）。
+         */
+        internal fun tailWindow(chunks: List<FloatArray>, maxSamples: Int = MAX_PREVIEW_SAMPLES): FloatArray {
+            if (maxSamples <= 0 || chunks.isEmpty()) return FloatArray(0)
+            var total = 0
+            for (c in chunks) total += c.size
+            if (total <= 0) return FloatArray(0)
+            val take = minOf(total, maxSamples)
+            var skip = total - take
+            val out = FloatArray(take)
+            var outOff = 0
+            for (c in chunks) {
+                if (skip >= c.size) {
+                    skip -= c.size
+                    continue
+                }
+                val len = c.size - skip
+                System.arraycopy(c, skip, out, outOff, len)
+                outOff += len
+                skip = 0
+            }
+            return out
+        }
+
+        internal fun canRunPreview(
+            running: Boolean,
+            speaking: Boolean,
+            previewBusy: Boolean,
+            pendingFinals: Int,
+        ): Boolean = running && speaking && !previewBusy && pendingFinals <= 0
     }
 }

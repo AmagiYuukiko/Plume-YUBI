@@ -126,6 +126,9 @@ flowchart LR
 
 **模型权重不在本仓库内**，各自遵循发布方的许可——Cohere Transcribe、Whisper、Qwen3-ASR、NVIDIA Canary、NLLB-200、OPUS-MT 的条款不完全相同，商用前请逐一确认。
 
+逐条落表（上游来源 / 许可类型 / 商用能否）：**[`docs/MODEL_LICENSES.md`](docs/MODEL_LICENSES.md)**。
+一句话版本：NLLB-200 是 **CC BY-NC 4.0（不可商用）**；Canary 与 OPUS-MT 是 CC BY 4.0（商用需署名）；Cohere Transcribe / Whisper / Qwen3-ASR 是 Apache-2.0 系（Whisper turbo 模型卡为 MIT）。
+
 ## 名字
 
 `Plume`（羽）+ `语笔`。说出来，落成字。

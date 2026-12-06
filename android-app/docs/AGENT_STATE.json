@@ -75,7 +75,7 @@
       "packedMb": 838, "ramMb": 1700,
       "locksLanguage": false,
       "languageMode": "不支持（自动检测）",
-      "hotwords": "构建期参数 from_qwen3_asr(hotwords=...)，改提示词会重建",
+      "hotwords": "per-stream setOption(\"hotwords\", ...)（构建期置空，改提示词即时生效、不重建）",
       "tags": ["术语","1.7GB"],
       "deviceRtf": [0.418, 0.363, 0.394]
     }
