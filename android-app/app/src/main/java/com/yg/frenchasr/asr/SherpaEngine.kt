@@ -17,6 +17,13 @@ import com.yg.frenchasr.core.ModelSpec
 import com.yg.frenchasr.core.ModelSpecs
 import java.io.File
 
+/** 单次离线推理结果：文本、耗时（ms）、模型识别出的语种码（如支持）。 */
+data class TranscribeResult(
+    val text: String,
+    val ms: Long,
+    val detectedLang: String = ""
+)
+
 /**
  * 真正的推理引擎：持有 OfflineRecognizer，串行化所有推理调用。
  * 切换模型时先 release() 旧实例再建新实例，避免 2~3.5GB 的旧模型和新的叠加导致 OOM。
@@ -111,12 +118,16 @@ class SherpaEngine {
         val tokens = p("tokens.txt")
         val modelConfig: OfflineModelConfig
 
+        // 构建期语言随模型不同：Whisper 必须留空（自动检测），否则 C++ 侧会把 "" 当成
+        // 「未指定」回落到构建期语言，per-stream 再也切不回自动检测。
+        val buildLang = buildTimeLanguage(spec.kind, language)
+
         when (spec.kind) {
             ModelKind.COHERE -> {
                 val cfg = OfflineCohereTranscribeModelConfig(
                     encoder = p("encoder.int8.onnx"),
                     decoder = p("decoder.int8.onnx"),
-                    language = language.ifBlank { "fr" },
+                    language = buildLang,
                     usePunct = true,
                     useItn = true
                 )
@@ -132,7 +143,9 @@ class SherpaEngine {
                 val cfg = OfflineWhisperModelConfig(
                     encoder = p("turbo-encoder.int8.onnx"),
                     decoder = p("turbo-decoder.int8.onnx"),
-                    language = language, // "" = 自动检测
+                    // 与桌面端 app/main.py 一致：Whisper 构建期恒为 ""（自动检测），
+                    // 每次推理再由 resolveLanguageOption 决定是否写 per-stream language。
+                    language = buildLang,
                     task = "transcribe",
                     tailPaddings = -1
                 )
@@ -164,7 +177,7 @@ class SherpaEngine {
 
             ModelKind.CANARY -> {
                 // Canary 的语种是构建期参数：srcLang = tgtLang = 目标语种（不翻译，只转写）
-                val lang = language.ifBlank { "fr" }
+                val lang = buildLang
                 val cfg = OfflineCanaryModelConfig(
                     encoder = p("encoder.int8.onnx"),
                     decoder = p("decoder.int8.onnx"),
@@ -193,22 +206,32 @@ class SherpaEngine {
     }
 
     /**
-     * 同步推理。返回 (文本, 耗时ms)。未就绪时返回空文本。
-     * Cohere/Whisper 的语言与 Qwen 的热词走 per-stream setOption 即时生效；Canary 的语言在构建期固定。
+     * 同步推理（详细版）。返回 [TranscribeResult]（含文本、耗时 ms 与模型上报的语种）。
+     * 未就绪或输入为空时返回空文本。
+     * Cohere/Whisper 支持通过 [languageOverride] 走 per-stream setOption("language", ...) 瞬时切语种。
+     * 注意 Whisper 的 `""` 表示自动检测，此时**不写** language option（写了会被 C++ 回落到构建期语言）；
+     * Qwen 的热词走 per-stream setOption；Canary 的语言在构建期固定。
      */
-    fun transcribe(samples: FloatArray): Pair<String, Long> {
-        if (samples.isEmpty()) return "" to 0L
+    fun transcribeDetailed(
+        samples: FloatArray,
+        languageOverride: String? = null
+    ): TranscribeResult {
+        if (samples.isEmpty()) return TranscribeResult("", 0L)
         return synchronized(lock) {
-            val rec = recognizer ?: return "" to 0L
+            val rec = recognizer ?: return TranscribeResult("", 0L)
             val kind = spec?.kind
             val t0 = System.currentTimeMillis()
             val stream = rec.createStream()
             try {
-                if (kind == ModelKind.COHERE || kind == ModelKind.WHISPER) {
-                    val lang = language
-                    if (lang.isNotBlank()) {
-                        runCatching { stream.setOption("language", lang) }
-                    }
+                // 只有拿到非空语言码才写 per-stream language：
+                // Whisper 的 "" 表示自动检测，写进去反而会被 C++ 当成「未指定」。
+                val lang = resolveLanguageOption(kind, language, languageOverride)
+                if (shouldSetLanguageOption(lang)) {
+                    val code = lang.orEmpty()
+                    runCatching { stream.setOption("language", code) }
+                        .onFailure {
+                            runCatching { android.util.Log.w("ASR", "setOption(language=$code) failed", it) }
+                        }
                 }
                 if (kind == ModelKind.QWEN) {
                     val hw = hotwords
@@ -218,14 +241,25 @@ class SherpaEngine {
                 }
                 stream.acceptWaveform(samples, 16000)
                 rec.decode(stream)
-                val text = rec.getResult(stream).text.ifBlank { "" }
+                val res = rec.getResult(stream)
                 inferences++
-                text.trim() to (System.currentTimeMillis() - t0)
+                TranscribeResult(
+                    text = res.text.trim(),
+                    ms = System.currentTimeMillis() - t0,
+                    detectedLang = res.lang.trim()
+                )
             } finally {
                 runCatching { stream.release() }
             }
         }
     }
+
+    /**
+     * 同步推理。返回 (文本, 耗时ms)。未就绪时返回空文本。
+     * 委托给 [transcribeDetailed]，保持向后兼容。
+     */
+    fun transcribe(samples: FloatArray): Pair<String, Long> =
+        transcribeDetailed(samples).let { it.text to it.ms }
 
     fun release() {
         synchronized(lock) {
@@ -276,5 +310,42 @@ class SherpaEngine {
             if (!hasRecognizer || currentModelId != target.id || currentThreads != threads) return true
             return target.kind == ModelKind.CANARY && currentLanguage != language
         }
+
+        /**
+         * 构建期语种参数（纯逻辑，便于 JVM 单测）。
+         * - Whisper / Qwen3：恒为 `""`（Whisper 是自动检测；Qwen 构建期不接语言）；
+         * - Cohere：必须显式语言，空则回落 `fr`；
+         * - Canary：srcLang = tgtLang，空则回落 `fr`。
+         *
+         * Whisper 之所以必须构建期留空：sherpa-onnx 2.0.3 里构建期设了 `fr` 后，
+         * per-stream 的 `setOption("language", "")` 会被 C++ 当成「未指定」并回落到 `fr`，
+         * 双语自动检测和取消锁语言都会永远卡在法语。
+         */
+        internal fun buildTimeLanguage(kind: ModelKind, language: String): String = when (kind) {
+            ModelKind.WHISPER, ModelKind.QWEN -> ""
+            ModelKind.COHERE, ModelKind.CANARY -> language.trim().ifBlank { "fr" }
+        }
+
+        /**
+         * 解析单次推理要写入 stream.setOption("language", ...) 的语种参数（纯逻辑，便于 JVM 单测）。
+         * 返回 null 表示该模型不支持或不应写入 language option。
+         * Whisper 返回 `""` 代表自动检测，调用方必须用 [shouldSetLanguageOption] 判断后才写入。
+         */
+        internal fun resolveLanguageOption(
+            kind: ModelKind?,
+            configuredLanguage: String,
+            languageOverride: String?
+        ): String? {
+            if (kind != ModelKind.COHERE && kind != ModelKind.WHISPER) return null
+            if (kind == ModelKind.COHERE) {
+                val candidate = (languageOverride ?: configuredLanguage).trim()
+                return candidate.ifBlank { configuredLanguage.trim() }.takeIf { it.isNotBlank() }
+            }
+            // Whisper：null 用构建期配置，显式 "" 表示自动检测
+            return (languageOverride ?: configuredLanguage).trim()
+        }
+
+        /** 是否真的需要调用 `stream.setOption("language", …)`：null / `""` 都不写。 */
+        internal fun shouldSetLanguageOption(lang: String?): Boolean = !lang.isNullOrEmpty()
     }
 }

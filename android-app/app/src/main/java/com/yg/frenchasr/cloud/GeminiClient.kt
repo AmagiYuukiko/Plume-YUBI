@@ -38,11 +38,15 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
     suspend fun translate(
         text: String,
         settings: AsrSettings,
-        history: List<String>
+        history: List<String>,
+        targetLangOverride: String? = null,
+        sourceLangOverride: String? = null
     ): Result = withContext(Dispatchers.IO) {
+        val target = targetLangOverride?.trim()?.takeIf { it.isNotEmpty() } ?: settings.targetLang
+        val source = sourceLangOverride?.trim()?.takeIf { it.isNotEmpty() }
         val key = apiKeyProvider()
         if (key.isBlank()) {
-            return@withContext Result(ok = false, error = "未填写 Gemini API Key", model = settings.geminiModel, target = settings.targetLang)
+            return@withContext Result(ok = false, error = "未填写 Gemini API Key", model = settings.geminiModel, target = target)
         }
         val t0 = System.currentTimeMillis()
         var attempt = 0
@@ -53,7 +57,7 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
                 postJson(
                     Gemini.endpoint(settings.geminiModel),
                     key,
-                    Gemini.requestBody(text, settings.targetLang, settings.prompt, history),
+                    Gemini.requestBody(text, target, settings.prompt, history, sourceLang = source),
                     settings.proxyUrl
                 )
             }
@@ -66,7 +70,7 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
                     translation = parsed.translation,
                     ms = System.currentTimeMillis() - t0,
                     model = settings.geminiModel,
-                    target = settings.targetLang,
+                    target = target,
                     status = status
                 )
             }
@@ -74,7 +78,7 @@ class GeminiClient(private val apiKeyProvider: () -> String) {
             if (!Gemini.retryable(status)) break
             if (attempt < 2) delay(RETRY_DELAY_MS)
         }
-        Result(ok = false, error = lastErr, ms = System.currentTimeMillis() - t0, model = settings.geminiModel, target = settings.targetLang)
+        Result(ok = false, error = lastErr, ms = System.currentTimeMillis() - t0, model = settings.geminiModel, target = target)
     }
 
     suspend fun testConnection(settings: AsrSettings): Probe = withContext(Dispatchers.IO) {

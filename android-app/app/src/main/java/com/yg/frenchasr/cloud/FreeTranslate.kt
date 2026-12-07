@@ -19,15 +19,22 @@ class FreeTranslate {
         "Accept" to "application/json, text/plain, */*"
     )
 
-    suspend fun translate(text: String, settings: AsrSettings): GeminiClient.Result =
+    suspend fun translate(
+        text: String,
+        settings: AsrSettings,
+        sourceLangOverride: String? = null,
+        targetLangOverride: String? = null
+    ): GeminiClient.Result =
         withContext(Dispatchers.IO) {
             val engine = FreeTranslateParse.normalize(settings.translateEngine)
+            val source = sourceLangOverride?.trim()?.takeIf { it.isNotEmpty() } ?: settings.language
+            val target = targetLangOverride?.trim()?.takeIf { it.isNotEmpty() } ?: settings.targetLang
             val t0 = System.currentTimeMillis()
             var attempt = 0
             var lastErr = ""
             while (attempt < 2) {
                 attempt++
-                val r = runCatching { call(engine, text, settings) }
+                val r = runCatching { call(engine, text, settings, source, target) }
                 val (status, body) = r.getOrElse { -1 to (it.message ?: "网络错误") }
                 if (status in 200..299) {
                     val parsed = when (engine) {
@@ -43,7 +50,7 @@ class FreeTranslate {
                             translation = translated,
                             ms = System.currentTimeMillis() - t0,
                             model = FreeTranslateParse.label(engine),
-                            target = settings.targetLang,
+                            target = target,
                             status = status
                         )
                     }
@@ -60,7 +67,7 @@ class FreeTranslate {
                 error = lastErr.ifBlank { "翻译失败" },
                 ms = System.currentTimeMillis() - t0,
                 model = FreeTranslateParse.label(engine),
-                target = settings.targetLang
+                target = target
             )
         }
 
@@ -69,7 +76,13 @@ class FreeTranslate {
         val engine = FreeTranslateParse.normalize(settings.translateEngine)
         val proxyDesc = if (settings.proxyUrl.isBlank()) "系统/直连" else settings.proxyUrl
         val t0 = System.currentTimeMillis()
-        val r = runCatching { call(engine, "Bonjour", settings) }
+        // 探测词固定是法语，不能沿用 settings.language：单语锁成 zh 时会把 sl=zh-CN 传过去，
+        // 拿法语词去当中文探测，端点要么直译成拼音要么报错。原文恒为 fr；
+        // 目标若也是 fr 就改探 fr→zh，避免原地翻译拿不到有意义的样本。
+        val probeTarget = settings.targetLang.trim().let {
+            if (it.isEmpty() || it.equals("fr", true)) "zh" else it
+        }
+        val r = runCatching { call(engine, "Bonjour", settings, sourceLang = "fr", targetLang = probeTarget) }
         val ms = System.currentTimeMillis() - t0
         if (r.isFailure) {
             val m = r.exceptionOrNull()?.message ?: "未知错误"
@@ -97,11 +110,17 @@ class FreeTranslate {
         )
     }
 
-    private fun call(engine: String, text: String, settings: AsrSettings): Pair<Int, String> {
+    private fun call(
+        engine: String,
+        text: String,
+        settings: AsrSettings,
+        sourceLang: String = settings.language,
+        targetLang: String = settings.targetLang
+    ): Pair<Int, String> {
         val url = if (engine == FreeTranslateParse.GOOGLE)
-            FreeTranslateParse.googleUrl(text, settings.targetLang)
+            FreeTranslateParse.googleUrl(text, targetLang, sourceLang)
         else
-            FreeTranslateParse.myMemoryUrl(text, settings.language, settings.targetLang)
+            FreeTranslateParse.myMemoryUrl(text, sourceLang, targetLang)
         return get(url, settings.proxyUrl)
     }
 

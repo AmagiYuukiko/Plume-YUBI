@@ -78,20 +78,36 @@ class OrtMt(private val modelsRoot: File) {
     private val opusEnZh get() = File(modelsRoot, "onnx/opus-en-zh")
     private val nllbDir get() = File(modelsRoot, "onnx/nllb-600m")
 
-    private fun stageFiles(dir: File) = listOf(
-        File(dir, "encoder.int8.onnx"),
-        File(dir, "decoder.int8.onnx"),
-        File(dir, "spm_source.json"),
-        File(dir, "spm_target.json"),
-    )
+    private fun stageFiles(dir: File): List<File> {
+        val srcBin = File(dir, "spm_source.bin")
+        val tgtBin = File(dir, "spm_target.bin")
+        return listOf(
+            File(dir, "encoder.int8.onnx"),
+            File(dir, "decoder.int8.onnx"),
+            if (srcBin.exists()) srcBin else File(dir, "spm_source.json"),
+            if (tgtBin.exists()) tgtBin else File(dir, "spm_target.json"),
+        )
+    }
 
-    private val nllbFiles get() = listOf(
-        File(nllbDir, "encoder.int8.onnx"),
-        File(nllbDir, "decoder.int8.onnx"),
-        File(nllbDir, "nllb_vocab.txt"),
-        File(nllbDir, "nllb_merges.txt"),
-        File(nllbDir, "nllb_meta.txt"),
-    )
+    private val nllbFiles: List<File>
+        get() {
+            val bin = File(nllbDir, "nllb_tok.bin")
+            return if (bin.exists()) {
+                listOf(
+                    File(nllbDir, "encoder.int8.onnx"),
+                    File(nllbDir, "decoder.int8.onnx"),
+                    bin,
+                )
+            } else {
+                listOf(
+                    File(nllbDir, "encoder.int8.onnx"),
+                    File(nllbDir, "decoder.int8.onnx"),
+                    File(nllbDir, "nllb_vocab.txt"),
+                    File(nllbDir, "nllb_merges.txt"),
+                    File(nllbDir, "nllb_meta.txt"),
+                )
+            }
+        }
 
     private class Stage(
         val enc: OrtSession,
@@ -143,8 +159,8 @@ class OrtMt(private val modelsRoot: File) {
         val e = env!!
         val enc = e.createSession(File(dir, "encoder.int8.onnx").absolutePath, opts)
         val dec = e.createSession(File(dir, "decoder.int8.onnx").absolutePath, opts)
-        val src = SpmUnigram.fromJson(File(dir, "spm_source.json"))
-        val tgt = SpmUnigram.fromJson(File(dir, "spm_target.json"))
+        val src = SpmUnigram.loadPreferBinary(File(dir, "spm_source.json"))
+        val tgt = SpmUnigram.loadPreferBinary(File(dir, "spm_target.json"))
         return Stage(enc, dec, src, tgt, null, tgt.size)
     }
 

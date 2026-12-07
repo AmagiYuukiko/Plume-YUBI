@@ -1,8 +1,11 @@
 package com.yg.frenchasr
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -10,29 +13,43 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.ViewFlipper
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.k2fsa.sherpa.onnx.Vad
 import com.yg.frenchasr.asr.Pipeline
 import com.yg.frenchasr.asr.SherpaEngine
@@ -40,22 +57,35 @@ import com.yg.frenchasr.audio.CaptureService
 import com.yg.frenchasr.audio.FileStreamer
 import com.yg.frenchasr.audio.MicCapture
 import com.yg.frenchasr.audio.PlaybackCapture
-import com.yg.frenchasr.cloud.GeminiClient
 import com.yg.frenchasr.cloud.FreeTranslate
+import com.yg.frenchasr.cloud.GeminiClient
 import com.yg.frenchasr.cloud.ModelManager
 import com.yg.frenchasr.cloud.OrtMt
 import com.yg.frenchasr.core.AsrSettings
+import com.yg.frenchasr.core.BilingualInteraction
+import com.yg.frenchasr.core.BilingualRouter
 import com.yg.frenchasr.core.FinalLine
 import com.yg.frenchasr.core.Fmt
-import com.yg.frenchasr.core.Gemini
 import com.yg.frenchasr.core.FreeTranslateParse
+import com.yg.frenchasr.core.Gemini
 import com.yg.frenchasr.core.Hotwords
 import com.yg.frenchasr.core.LangDecision
 import com.yg.frenchasr.core.LangPolicy
+import com.yg.frenchasr.core.ModelKind
+import com.yg.frenchasr.core.ModelSpec
+import com.yg.frenchasr.core.ModelSpecs
+import com.yg.frenchasr.core.OnboardingFlow
 import com.yg.frenchasr.core.Prefs
+import com.yg.frenchasr.core.RouteDecision
+import com.yg.frenchasr.core.SpeakerSide
 import com.yg.frenchasr.core.SrtExport
+import com.yg.frenchasr.core.TextNormalize
 import com.yg.frenchasr.core.Ui
-import com.yg.frenchasr.ui.ModelDialogView
+import com.yg.frenchasr.ui.ChatAdapter
+import com.yg.frenchasr.ui.ChatItem
+import com.yg.frenchasr.ui.InlineModelListController
+import com.yg.frenchasr.ui.OnboardingDialogController
+import com.yg.frenchasr.ui.RecordButtonView
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +100,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
+    private enum class InputSource { MIC, FILE, SYSTEM }
+
     private lateinit var prefs: Prefs
     private lateinit var engine: SherpaEngine
     private lateinit var models: ModelManager
@@ -83,94 +115,148 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private var vad: Vad? = null
     private var mic: MicCapture? = null
     private var playback: PlaybackCapture? = null
+    private var fileStreamingActive = false
 
     private var settings: AsrSettings = AsrSettings()
-    private val finals = ArrayList<FinalLine>()
-    /** 在途翻译协程：清空定稿 / 退出时要一起取消，否则取消后还会把旧译文写回列表 */
     private val translateJobs = CopyOnWriteArrayList<Job>()
-    private var seq = 0
+    private var seq = 0L
     private var audioSec = 0.0
     private var modelLoading = false
     private var autotest = false
     private var autotestChecked = false
     private var autotestStarted = false
 
-    private lateinit var tvState: TextView
-    private lateinit var tvModel: TextView
-    private lateinit var tvModelHint: TextView
+    private var selectedSource: InputSource = InputSource.MIC
+    private var activeSpeakerSide: SpeakerSide = SpeakerSide.A
+    private var currentDraftText: String = ""
+    private var currentDraftWallTime: String = ""
+    private var lastSpeaking: Boolean? = null
+    private var lastInferText: String = ""
+    private var lastRtfText: String = ""
+    private var lastRssText: String = "RSS —"
+
+    // ───── 主界面控件 ─────
+    private lateinit var drawerLayout: DrawerLayout
+    private lateinit var drawerContainer: View
+    private lateinit var drawerFlipper: ViewFlipper
+    private lateinit var dotModelStatus: View
+    private lateinit var tvSubtitle: TextView
+    private lateinit var rvChat: RecyclerView
+    private lateinit var tvEmptyHint: TextView
+    private lateinit var btnRecord: RecordButtonView
+    private lateinit var bilingualBar: View
+    private lateinit var btnSpeakA: TextView
+    private lateinit var btnSpeakB: TextView
+    private lateinit var chatAdapter: ChatAdapter
+    private var onboarding: OnboardingDialogController? = null
+
+    // ───── 侧边工作栏 · 总览 ─────
+    private lateinit var pillDrawerStatus: View
+    private lateinit var dotDrawerStatus: View
+    private lateinit var tvDrawerStatus: TextView
+    private lateinit var tvOverviewModelSub: TextView
+    private lateinit var swOverviewTranslate: Switch
+    private lateinit var tvOverviewTranslateSub: TextView
+    private lateinit var tvOverviewParamsSub: TextView
+    private lateinit var swBilingual: Switch
+    private lateinit var btnBiPairPill: TextView
+    private lateinit var tvBiHint: TextView
+    private lateinit var tvTelemetryFooter: TextView
+
+    // ───── 侧边工作栏 · 模型与输入 ─────
+    private lateinit var scrollDrawerModels: ScrollView
+    private lateinit var segMic: TextView
+    private lateinit var segFile: TextView
+    private lateinit var segSystem: TextView
+    private lateinit var divSeg1: View
+    private lateinit var divSeg2: View
     private lateinit var tvSourceState: TextView
-    private lateinit var tvThreadHint: TextView
-    private lateinit var rowThreads: LinearLayout
-    private lateinit var rowLangQuick: LinearLayout
-    private lateinit var swRolling: Switch
-    private lateinit var sbPreview: SeekBar
-    private lateinit var tvPreviewLabel: TextView
-    private lateinit var sbVadThr: SeekBar
-    private lateinit var tvVadThrLabel: TextView
-    private lateinit var sbVadSil: SeekBar
-    private lateinit var tvVadSilLabel: TextView
-    private lateinit var sbVadMax: SeekBar
-    private lateinit var tvVadMaxLabel: TextView
+    private lateinit var boxFileOptions: View
+    private lateinit var chkPlaySound: CheckBox
+    private lateinit var spSpeed: Spinner
+    private lateinit var containerLocalModels: LinearLayout
+    private lateinit var inlineModels: InlineModelListController
     private lateinit var swLangLock: Switch
-    private lateinit var spLang: Spinner
+    private lateinit var rowLangQuick: LinearLayout
+    private lateinit var rowMoreLang: View
+    private lateinit var btnMoreLang: TextView
     private lateinit var tvLangNote: TextView
+    private lateinit var rowThreads: LinearLayout
+    private lateinit var boxPrompt: View
     private lateinit var etPrompt: EditText
     private lateinit var tvPromptSupport: TextView
+
+    // ───── 侧边工作栏 · 翻译与参数 ─────
+    private lateinit var scrollDrawerParams: ScrollView
+    private lateinit var sectionVadParams: View
     private lateinit var swAutoTranslate: Switch
     private lateinit var spEngine: Spinner
     private lateinit var spTarget: Spinner
+    private lateinit var rowGeminiModel: View
     private lateinit var spGeminiModel: Spinner
+    private lateinit var boxContextSlider: View
     private lateinit var sbCtx: SeekBar
-    private lateinit var tvCtxLabel: TextView
+    private lateinit var tvCtxVal: TextView
+    private lateinit var boxApiKey: View
     private lateinit var etKey: EditText
+    private lateinit var boxCloudTest: View
+    private lateinit var btnTestGemini: View
+    private lateinit var dotTranslateStatus: View
+    private lateinit var tvTestPill: TextView
+    private lateinit var boxProxy: View
     private lateinit var etProxy: EditText
     private lateinit var tvGeminiState: TextView
-    private lateinit var pbLevel: ProgressBar
-    private lateinit var tvVad: TextView
-    private lateinit var dotVad: View
-    private lateinit var tvInfer: TextView
-    private lateinit var tvRtf: TextView
-    private lateinit var tvMem: TextView
-    private lateinit var etDraft: EditText
-    private lateinit var listFinals: LinearLayout
-    private lateinit var tvSub: TextView
-    private lateinit var chkPlaySound: CheckBox
-    private lateinit var spSpeed: Spinner
-    private var pages: List<View> = emptyList()
-    private var navItems: List<View> = emptyList()
-    private var navIcons: List<ImageView> = emptyList()
-    private var navLabels: List<TextView> = emptyList()
-    private var currentPage = 0
-    private lateinit var modelDialog: ModelDialogView
+    private lateinit var swRolling: Switch
+    private lateinit var sbPreview: SeekBar
+    private lateinit var tvPreviewVal: TextView
+    private lateinit var sbVadThr: SeekBar
+    private lateinit var tvVadThrVal: TextView
+    private lateinit var sbVadSil: SeekBar
+    private lateinit var tvVadSilVal: TextView
+    private lateinit var sbVadMax: SeekBar
+    private lateinit var tvVadMaxVal: TextView
 
-    /** applySettingsToUi() 回填控件期间为 true：此时监听器不该弹隐私确认、也不该重复存盘 */
+    /** applySettingsToUi() 回填控件期间为 true：不弹隐私确认、不重复存盘 */
     private var syncingUi = false
-    /** 撤销引擎下拉选择时用，避免 setSelection 触发自己的回调又弹一次确认 */
     private var suppressEnginePick = false
-    /** 上一次的 VAD 说话状态：只有翻转时才刷底色/字色，省掉每帧一次的 setBackgroundResource */
-    private var lastSpeaking: Boolean? = null
+    private var drawerPage = DRAWER_OVERVIEW
+    private lateinit var swipeDetector: GestureDetector
 
     private val ui = Handler(Looper.getMainLooper())
+    private val draftCleanupRunnable = Runnable {
+        if (!isCaptureActive()) {
+            clearLiveDraft()
+        }
+    }
+
     private val targetCodes = Gemini.TARGETS.keys.toList()
     private val engineIds = FreeTranslateParse.ENGINE_IDS
-    private val speeds = listOf(1.0, 2.0, 4.0)
-    private val speedLabels = arrayOf("1x 实时", "2x", "4x 基准")
-
-    private val REQ_MIC = 2001
-    private val REQ_NOTIFY = 2002
-    private val REQ_FILE = 2010
-    private val REQ_PROJ = 2011
+    private val speeds = listOf(1.0, 2.0, 4.0, 0.0)
+    private val speedLabels = arrayOf("1x", "2x", "4x", "极速")
+    private val wallTimeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
         super.onCreate(savedInstanceState)
-        android.util.Log.i("ASR", "onCreate; pageSize=" + android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) + " abi=" + Build.SUPPORTED_ABIS.joinToString(","))
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+        android.util.Log.i(
+            "ASR",
+            "onCreate; pageSize=" + android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) +
+                " abi=" + Build.SUPPORTED_ABIS.joinToString(",")
+        )
         try {
             System.loadLibrary("sherpa-onnx-jni")
             android.util.Log.i("ASR", "so loaded ok")
         } catch (t: Throwable) {
             android.util.Log.e("ASR", "so load failed", t)
         }
+
         setContentView(R.layout.activity_main)
+
         prefs = Prefs(this)
         engine = SherpaEngine()
         models = ModelManager(this)
@@ -180,48 +266,44 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         ortMt = OrtMt(models.root)
         ortMt.trace = { line -> if (autotest) autotestLog(line) }
         settings = prefs.settings
-        modelDialog = ModelDialogView(
-            activity = this,
-            models = models,
-            settings = { settings },
-            onUseModel = { spec ->
-                settings = settings.copy(modelId = spec.id).sanitized()
-                saveSettings(); applySettingsToUi(); updateModelCard(); reloadModel()
-            },
-            onInstalledChanged = { updateModelCard() },
-            onToast = { msg -> toast(msg) }
-        )
 
         bindViews()
-        initPages()
+        setupDrawer()
+        setupChatRecycler()
         applyWindowInsets()
-        buildThreadChips()
-        buildLangChips()
+        setupBackNavigation()
+        bindActions()
         bindSettings()
-        bindModelList()
         applySettingsToUi()
         updateModelCard()
-        showEmptyFinals(true)
+        updateEmptyHint()
         startMemLoop()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
 
-        // 启动即尝试加载上次选择的模型（已安装才加载）
         autotest = intent?.getBooleanExtra("autotest", false) == true || File(filesDir, "autotest.flag").exists()
         val st = models.status(settings.model)
         if (st.state == ModelManager.State.READY) {
             reloadModel()
         } else {
             setState("未安装", Ui.Tone.WARN)
-            tvModelHint.text = "请先在「模型管理」里下载，或用电脑 adb push 到 Android/data/${packageName}/files/models/"
         }
-        tvSub.text = "${getString(R.string.app_name)} · ${Build.MANUFACTURER} ${Build.MODEL}"
 
-        // 老版本的 autoTranslate 默认是 true：升级上来如果引擎还是云端、又没确认过授权，
-        // 在这里补一次隐私确认（不同意就关掉自动翻译，而不是让文字悄悄发出去）
+        if (OnboardingFlow.shouldShowOnLaunch(
+                onboardingCompleted = prefs.onboardingCompleted,
+                installedModelCount = ModelSpecs.installed(models.root).size,
+                isAutotest = autotest
+            )
+        ) {
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) showOnboarding()
+            }
+        }
+
         if (settings.autoTranslate && needsCloudConsent()) {
             requestCloudConsent { accepted ->
                 if (!accepted) {
@@ -235,13 +317,12 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
     override fun onResume() {
         super.onResume()
-        // 自检触发：只要 files/autotest.flag 存在，进入前台就自动跑一遍内置法语示例
         if (!autotestChecked) {
             autotestChecked = true
             autotest = autotest || File(filesDir, "autotest.flag").exists() || intent?.getBooleanExtra("autotest", false) == true
-            android.util.Log.i("ASR", "autotest=" + autotest + " ready=" + engine.ready)
+            android.util.Log.i("ASR", "autotest=$autotest ready=${engine.ready}")
             if (autotest) {
-                autotestLog("BOOT ready=" + engine.ready + " model=" + (engine.spec?.id ?: "-") + " threads=" + engine.threads)
+                autotestLog("BOOT ready=${engine.ready} model=${engine.spec?.id ?: "-"} threads=${engine.threads}")
                 if (engine.ready) startAutotest()
             }
         }
@@ -251,288 +332,578 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         if (autotestStarted) return
         autotestStarted = true
         autotestLog(
-            "MODEL_READY model=" + (engine.spec?.id ?: "-") + " threads=" + engine.threads +
-                " loadMs=" + engine.loadMs + " rssMB=" + rssMb()
+            "MODEL_READY model=${engine.spec?.id ?: "-"} threads=${engine.threads}" +
+                " loadMs=${engine.loadMs} rssMB=${rssMb()}"
         )
         runOnUiThread { startSample() }
     }
 
-    // ---------------- 视图 ----------------
-
-    /**
-     * 系统栏内边距：targetSdk 35 会强制 edge-to-edge，内容默认会钻到状态栏与手势条下面。
-     * 这里把 inset 加到滚动内容的 padding 上，页面顶部/底部永远不会被系统栏压住。
-     */
-    private fun applyWindowInsets() {
-        val appBar = findViewById<View>(R.id.appBar)
-        val navBar = findViewById<View>(R.id.navBar)
-        val baseTop = Ui.dim(this, R.dimen.page_pad_top)
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.appRoot)) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            appBar.updatePadding(top = baseTop + bars.top)
-            navBar.updatePadding(bottom = bars.bottom)
-            insets
-        }
-        ViewCompat.requestApplyInsets(findViewById(R.id.appRoot))
-    }
-
-    // ---------------- 分页 ----------------
-
-    /** 四页同时存在、只切可见性：引擎与识别会话不受切页影响，状态天然共享 */
-    private fun initPages() {
-        pages = listOf(
-            findViewById(R.id.pageTranscribe),
-            findViewById(R.id.pageModels),
-            findViewById(R.id.pageLang),
-            findViewById(R.id.pageParams)
-        )
-        navItems = listOf(
-            findViewById(R.id.navTranscribe),
-            findViewById(R.id.navModels),
-            findViewById(R.id.navLang),
-            findViewById(R.id.navParams)
-        )
-        val icons = listOf(
-            findViewById<ImageView>(R.id.navTranscribeIcon),
-            findViewById<ImageView>(R.id.navModelsIcon),
-            findViewById<ImageView>(R.id.navLangIcon),
-            findViewById<ImageView>(R.id.navParamsIcon)
-        )
-        val labels = listOf(
-            findViewById<TextView>(R.id.navTranscribeLabel),
-            findViewById<TextView>(R.id.navModelsLabel),
-            findViewById<TextView>(R.id.navLangLabel),
-            findViewById<TextView>(R.id.navParamsLabel)
-        )
-        navIcons = icons
-        navLabels = labels
-        navItems.forEachIndexed { i, item -> item.setOnClickListener { setPage(i) } }
-        setPage(0)
-    }
-
-    private fun setPage(index: Int) {
-        val titles = listOf("转写", "模型与输入", "翻译", "切句与参数")
-        pages.forEachIndexed { i, v -> v.visibility = if (i == index) View.VISIBLE else View.GONE }
-        navItems.forEachIndexed { i, item ->
-            val on = i == index
-            navIcons[i].setColorFilter(Ui.color(this, if (on) R.color.accent else R.color.text_dim))
-            Ui.textSize(navLabels[i], R.dimen.fs_micro)
-            navLabels[i].setTextColor(Ui.color(this, if (on) R.color.accent else R.color.text_dim))
-            navLabels[i].typeface = android.graphics.Typeface.create(
-                if (on) "sans-serif-medium" else "sans-serif", android.graphics.Typeface.NORMAL
-            )
-            item.isSelected = on
-        }
-        findViewById<TextView>(R.id.tvTitle).text = titles.getOrElse(index) { "转写" }
-        // 换页回到该页顶部，避免沿用上一页/上次的滚动位置
-        (pages[index] as? android.view.ViewGroup)?.let { host ->
-            for (i in 0 until host.childCount) {
-                (host.getChildAt(i) as? android.widget.ScrollView)?.scrollTo(0, 0)
-            }
-            if (host is android.widget.ScrollView) host.scrollTo(0, 0)
-        }
-        currentPage = index
-    }
-
-    /** 顶栏状态胶囊：颜色只表达状态，文字只描述状态 */
-    private fun setState(text: String, tone: Ui.Tone = Ui.Tone.NEUTRAL) {
-        if (!::tvState.isInitialized) return
-        Ui.pill(tvState, tone, text)
-    }
+    // ══════════════════════ 视图绑定与沉浸式 Insets ══════════════════════
 
     private fun bindViews() {
-        tvState = findViewById(R.id.tvState)
-        tvModel = findViewById(R.id.tvModel)
-        tvModelHint = findViewById(R.id.tvModelHint)
+        drawerLayout = findViewById(R.id.drawerLayout)
+        drawerContainer = findViewById(R.id.drawerContainer)
+        drawerFlipper = findViewById(R.id.drawerFlipper)
+        dotModelStatus = findViewById(R.id.dotModelStatus)
+        tvSubtitle = findViewById(R.id.tvSubtitle)
+        rvChat = findViewById(R.id.rvChat)
+        tvEmptyHint = findViewById(R.id.tvEmptyHint)
+        btnRecord = findViewById(R.id.btnRecord)
+        bilingualBar = findViewById(R.id.bilingualBar)
+        btnSpeakA = findViewById(R.id.btnSpeakA)
+        btnSpeakB = findViewById(R.id.btnSpeakB)
+
+        pillDrawerStatus = findViewById(R.id.pillDrawerStatus)
+        dotDrawerStatus = findViewById(R.id.dotDrawerStatus)
+        tvDrawerStatus = findViewById(R.id.tvDrawerStatus)
+        tvOverviewModelSub = findViewById(R.id.tvOverviewModelSub)
+        swOverviewTranslate = findViewById(R.id.swOverviewTranslate)
+        tvOverviewTranslateSub = findViewById(R.id.tvOverviewTranslateSub)
+        tvOverviewParamsSub = findViewById(R.id.tvOverviewParamsSub)
+        swBilingual = findViewById(R.id.swBilingual)
+        btnBiPairPill = findViewById(R.id.btnBiPairPill)
+        tvBiHint = findViewById(R.id.tvBiHint)
+        tvTelemetryFooter = findViewById(R.id.tvTelemetryFooter)
+
+        scrollDrawerModels = findViewById(R.id.scrollDrawerModels)
+        segMic = findViewById(R.id.segMic)
+        segFile = findViewById(R.id.segFile)
+        segSystem = findViewById(R.id.segSystem)
+        divSeg1 = findViewById(R.id.divSeg1)
+        divSeg2 = findViewById(R.id.divSeg2)
         tvSourceState = findViewById(R.id.tvSourceState)
-        tvThreadHint = findViewById(R.id.tvThreadHint)
-        rowThreads = findViewById(R.id.rowThreads)
-        rowLangQuick = findViewById(R.id.rowLangQuick)
-        swRolling = findViewById(R.id.swRolling)
-        sbPreview = findViewById(R.id.sbPreview)
-        tvPreviewLabel = findViewById(R.id.tvPreviewLabel)
-        sbVadThr = findViewById(R.id.sbVadThr)
-        tvVadThrLabel = findViewById(R.id.tvVadThrLabel)
-        sbVadSil = findViewById(R.id.sbVadSil)
-        tvVadSilLabel = findViewById(R.id.tvVadSilLabel)
-        sbVadMax = findViewById(R.id.sbVadMax)
-        tvVadMaxLabel = findViewById(R.id.tvVadMaxLabel)
-        swLangLock = findViewById(R.id.swLangLock)
-        spLang = findViewById(R.id.spLang)
-        tvLangNote = findViewById(R.id.tvLangNote)
-        etPrompt = findViewById(R.id.etPrompt)
-        tvPromptSupport = findViewById(R.id.tvPromptSupport)
-        swAutoTranslate = findViewById(R.id.swAutoTranslate)
-        spTarget = findViewById(R.id.spTarget)
-        spEngine = findViewById(R.id.spEngine)
-        spGeminiModel = findViewById(R.id.spGeminiModel)
-        sbCtx = findViewById(R.id.sbCtx)
-        tvCtxLabel = findViewById(R.id.tvCtxLabel)
-        etKey = findViewById(R.id.etKey)
-        etProxy = findViewById(R.id.etProxy)
-        tvGeminiState = findViewById(R.id.tvGeminiState)
-        pbLevel = findViewById(R.id.pbLevel)
-        tvVad = findViewById(R.id.tvVad)
-        dotVad = findViewById(R.id.dotVad)
-        tvInfer = findViewById(R.id.tvInfer)
-        tvRtf = findViewById(R.id.tvRtf)
-        tvMem = findViewById(R.id.tvMem)
-        etDraft = findViewById(R.id.etDraft)
-        listFinals = findViewById(R.id.listFinals)
-        tvSub = findViewById(R.id.tvSub)
+        boxFileOptions = findViewById(R.id.boxFileOptions)
         chkPlaySound = findViewById(R.id.chkPlaySound)
         spSpeed = findViewById(R.id.spSpeed)
+        containerLocalModels = findViewById(R.id.containerLocalModels)
+        swLangLock = findViewById(R.id.swLangLock)
+        rowLangQuick = findViewById(R.id.rowLangQuick)
+        rowMoreLang = findViewById(R.id.rowMoreLang)
+        btnMoreLang = findViewById(R.id.btnMoreLang)
+        tvLangNote = findViewById(R.id.tvLangNote)
+        rowThreads = findViewById(R.id.rowThreads)
+        boxPrompt = findViewById(R.id.boxPrompt)
+        etPrompt = findViewById(R.id.etPrompt)
+        tvPromptSupport = findViewById(R.id.tvPromptSupport)
 
-        spSpeed.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, speedLabels)
-        spTarget.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, targetCodes.map { "${Gemini.targetName(it)} ($it)" })
-        spEngine.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, engineIds.map { engineShortLabel(it) })
-        spGeminiModel.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, Gemini.MODELS)
-        spLang.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, LangPolicy.langsFor(settings.kind).map { LangPolicy.label(it) })
+        scrollDrawerParams = findViewById(R.id.scrollDrawerParams)
+        sectionVadParams = findViewById(R.id.sectionVadParams)
+        swAutoTranslate = findViewById(R.id.swAutoTranslate)
+        spEngine = findViewById(R.id.spEngine)
+        spTarget = findViewById(R.id.spTarget)
+        rowGeminiModel = findViewById(R.id.rowGeminiModel)
+        spGeminiModel = findViewById(R.id.spGeminiModel)
+        boxContextSlider = findViewById(R.id.boxContextSlider)
+        sbCtx = findViewById(R.id.sbCtx)
+        tvCtxVal = findViewById(R.id.tvCtxVal)
+        boxApiKey = findViewById(R.id.boxApiKey)
+        etKey = findViewById(R.id.etKey)
+        boxCloudTest = findViewById(R.id.boxCloudTest)
+        btnTestGemini = findViewById(R.id.btnTestGemini)
+        dotTranslateStatus = findViewById(R.id.dotTranslateStatus)
+        tvTestPill = findViewById(R.id.tvTestPill)
+        boxProxy = findViewById(R.id.boxProxy)
+        etProxy = findViewById(R.id.etProxy)
+        tvGeminiState = findViewById(R.id.tvGeminiState)
+        swRolling = findViewById(R.id.swRolling)
+        sbPreview = findViewById(R.id.sbPreview)
+        tvPreviewVal = findViewById(R.id.tvPreviewVal)
+        sbVadThr = findViewById(R.id.sbVadThr)
+        tvVadThrVal = findViewById(R.id.tvVadThrVal)
+        sbVadSil = findViewById(R.id.sbVadSil)
+        tvVadSilVal = findViewById(R.id.tvVadSilVal)
+        sbVadMax = findViewById(R.id.sbVadMax)
+        tvVadMaxVal = findViewById(R.id.tvVadMaxVal)
+
+        spSpeed.adapter = compactSpinnerAdapter(speedLabels.toList())
+        spTarget.adapter = compactSpinnerAdapter(targetCodes.map { Gemini.targetName(it) })
+        spEngine.adapter = compactSpinnerAdapter(engineIds.map { engineShortLabel(it) })
+        spGeminiModel.adapter = compactSpinnerAdapter(Gemini.MODELS)
+
+        inlineModels = InlineModelListController(
+            activity = this,
+            container = containerLocalModels,
+            models = models,
+            settings = { settings },
+            onUseModel = { spec ->
+                settings = settings.copy(modelId = spec.id).sanitized()
+                saveSettings()
+                applySettingsToUi()
+                updateModelCard()
+                reloadModel()
+            },
+            onReloadCurrent = { reloadModel() },
+            onInstalledChanged = {
+                updateModelCard()
+                val st = models.status(settings.model)
+                if (st.state != ModelManager.State.READY) {
+                    setState("未安装", Ui.Tone.WARN)
+                }
+            },
+            onToast = { msg -> toast(msg) }
+        )
     }
 
-    private fun chip(text: String, selected: Boolean, onClick: (TextView) -> Unit): TextView {
-        val tv = TextView(this)
-        tv.text = text
-        Ui.textSize(tv, R.dimen.fs_label)
-        tv.setBackgroundResource(R.drawable.bg_chip)
-        tv.gravity = android.view.Gravity.CENTER
-        tv.maxLines = 1
-        tv.isSingleLine = true
-        tv.minHeight = Ui.dim(this, R.dimen.chip_h)
-        Ui.pad(tv, 10, 6, 10, 6)
-        Ui.chipText(tv, selected)
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.marginEnd = Ui.dim(this, R.dimen.chip_gap)
-        tv.layoutParams = lp
-        tv.isClickable = true
-        tv.isFocusable = true
-        tv.setOnClickListener { onClick(tv) }
-        return tv
+    private fun compactSpinnerAdapter(items: List<String>): ArrayAdapter<String> =
+        ArrayAdapter(this, R.layout.item_spinner_compact, items).apply {
+            setDropDownViewResource(R.layout.item_spinner_dropdown)
+        }
+
+    private fun setupDrawer() {
+        drawerLayout.setScrimColor(Ui.color(this, R.color.scrim_drawer))
+        val screenW = resources.displayMetrics.widthPixels
+        val maxW = Ui.dim(this, R.dimen.drawer_max_w)
+        val drawerW = minOf((screenW * 0.82f).toInt(), maxW)
+        drawerContainer.updateLayoutParams<ViewGroup.LayoutParams> { width = drawerW }
+
+        val minSwipePx = Ui.dp(this, 56f).toFloat()
+        swipeDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (e1 == null || drawerLayout.isDrawerOpen(GravityCompat.END)) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (dx < -minSwipePx && Math.abs(dx) > Math.abs(dy) * 1.6f && velocityX < -350f) {
+                    drawerLayout.openDrawer(GravityCompat.END)
+                    return true
+                }
+                return false
+            }
+        })
+
+        drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerOpened(drawerView: View) {
+                updateOverviewSummaries()
+                inlineModels.refresh()
+            }
+
+            override fun onDrawerClosed(drawerView: View) {
+                commitPendingTextInputs()
+                if (drawerPage != DRAWER_OVERVIEW) {
+                    drawerFlipper.inAnimation = null
+                    drawerFlipper.outAnimation = null
+                    drawerFlipper.displayedChild = DRAWER_OVERVIEW
+                    drawerPage = DRAWER_OVERVIEW
+                }
+            }
+        })
+    }
+
+    private fun openDrawerSubpage(page: Int, scrollToVad: Boolean = false) {
+        if (drawerPage == page) return
+        drawerFlipper.setInAnimation(this, R.anim.slide_in_right)
+        drawerFlipper.setOutAnimation(this, R.anim.slide_out_left)
+        drawerFlipper.displayedChild = page
+        drawerPage = page
+        if (page == DRAWER_MODELS) {
+            inlineModels.refresh()
+            scrollDrawerModels.post { scrollDrawerModels.scrollTo(0, 0) }
+        } else if (page == DRAWER_PARAMS) {
+            scrollDrawerParams.post {
+                if (scrollToVad) {
+                    scrollDrawerParams.smoothScrollTo(0, sectionVadParams.top)
+                } else {
+                    scrollDrawerParams.scrollTo(0, 0)
+                }
+            }
+        }
+    }
+
+    private fun backToDrawerOverview() {
+        commitPendingTextInputs()
+        if (drawerPage == DRAWER_OVERVIEW) return
+        drawerFlipper.setInAnimation(this, R.anim.slide_in_left)
+        drawerFlipper.setOutAnimation(this, R.anim.slide_out_right)
+        drawerFlipper.displayedChild = DRAWER_OVERVIEW
+        drawerPage = DRAWER_OVERVIEW
+        updateOverviewSummaries()
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (drawerLayout.isDrawerOpen(GravityCompat.END)) {
+                    if (drawerPage != DRAWER_OVERVIEW) {
+                        backToDrawerOverview()
+                    } else {
+                        drawerLayout.closeDrawer(GravityCompat.END)
+                    }
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+    }
+
+    private fun setupChatRecycler() {
+        chatAdapter = ChatAdapter(
+            onLongPress = { item -> showBubbleMenu(item) },
+            onRetryTranslate = { item ->
+                translateItem(item.line, item.route?.detectedLang, item.route?.targetLang)
+            },
+            onSwitchEngineAndTranslate = { item, suggested ->
+                settings = settings.copy(translateEngine = suggested).sanitized()
+                saveSettings()
+                applySettingsToUi()
+                translateItem(item.line, item.route?.detectedLang, item.route?.targetLang)
+            }
+        )
+        rvChat.layoutManager = LinearLayoutManager(this)
+        rvChat.adapter = chatAdapter
+        (rvChat.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+    }
+
+    private fun applyWindowInsets() {
+        val appBar = findViewById<View>(R.id.appBar)
+        val bottomControls = findViewById<View>(R.id.bottomControls)
+        val drawerOverviewHeader = findViewById<View>(R.id.drawerOverviewHeader)
+        val drawerModelsHeader = findViewById<View>(R.id.drawerModelsHeader)
+        val drawerParamsHeader = findViewById<View>(R.id.drawerParamsHeader)
+        val drawerBottomBar = findViewById<View>(R.id.drawerBottomBar)
+        val drawerModelsBody = findViewById<View>(R.id.drawerModelsBody)
+        val drawerParamsBody = findViewById<View>(R.id.drawerParamsBody)
+
+        val baseTopMain = Ui.dim(this, R.dimen.page_pad_top)
+        val baseTopDrawer = Ui.dim(this, R.dimen.space_3)
+        val baseChatBottom = Ui.dim(this, R.dimen.chat_pad_bottom)
+        val baseDrawerBottom = Ui.dim(this, R.dimen.space_4)
+        val baseSubBodyBottom = Ui.dim(this, R.dimen.space_8)
+
+        ViewCompat.setOnApplyWindowInsetsListener(drawerLayout) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            appBar.updatePadding(top = baseTopMain + sys.top)
+            rvChat.updatePadding(bottom = baseChatBottom + sys.bottom)
+            bottomControls.updatePadding(bottom = sys.bottom)
+
+            drawerOverviewHeader.updatePadding(top = baseTopDrawer + sys.top)
+            drawerModelsHeader.updatePadding(top = baseTopDrawer + sys.top)
+            drawerParamsHeader.updatePadding(top = baseTopDrawer + sys.top)
+            drawerBottomBar.updatePadding(bottom = baseDrawerBottom + sys.bottom)
+            drawerModelsBody.updatePadding(bottom = baseSubBodyBottom + bars.bottom)
+            drawerParamsBody.updatePadding(bottom = baseSubBodyBottom + bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(drawerLayout)
+    }
+
+    // ══════════════════════ 按钮与交互绑定 ══════════════════════
+
+    private fun bindActions() {
+        findViewById<ImageButton>(R.id.btnOpenDrawer).setOnClickListener {
+            drawerLayout.openDrawer(GravityCompat.END)
+        }
+        findViewById<ImageButton>(R.id.btnCloseDrawer).setOnClickListener {
+            drawerLayout.closeDrawer(GravityCompat.END)
+        }
+        findViewById<View>(R.id.rowOverviewModels).setOnClickListener {
+            openDrawerSubpage(DRAWER_MODELS)
+        }
+        findViewById<View>(R.id.rowOverviewTranslate).setOnClickListener {
+            openDrawerSubpage(DRAWER_PARAMS, scrollToVad = false)
+        }
+        findViewById<View>(R.id.cardOverviewParams).setOnClickListener {
+            openDrawerSubpage(DRAWER_PARAMS, scrollToVad = true)
+        }
+        findViewById<ImageButton>(R.id.btnBackFromModels).setOnClickListener {
+            backToDrawerOverview()
+        }
+        findViewById<ImageButton>(R.id.btnBackFromParams).setOnClickListener {
+            backToDrawerOverview()
+        }
+
+        // 底部唯一录音键
+        btnRecord.setOnClickListener { onRecordButtonClicked() }
+
+        // 双语双按钮（仅双语且 DUAL_BUTTON 时显示）
+        btnSpeakA.setOnClickListener { selectSpeakerSide(SpeakerSide.A) }
+        btnSpeakB.setOnClickListener { selectSpeakerSide(SpeakerSide.B) }
+        btnBiPairPill.setOnClickListener { showBilingualPairDialog() }
+        btnMoreLang.setOnClickListener { showLanguagePickerDialog() }
+
+        // 输入源分段切换
+        segMic.setOnClickListener { selectInputSource(InputSource.MIC) }
+        segFile.setOnClickListener { selectInputSource(InputSource.FILE) }
+        segSystem.setOnClickListener { selectInputSource(InputSource.SYSTEM) }
+
+        findViewById<View>(R.id.btnSample).setOnClickListener {
+            drawerLayout.closeDrawer(GravityCompat.END)
+            startSample()
+        }
+        findViewById<View>(R.id.btnPickFile).setOnClickListener {
+            selectInputSource(InputSource.FILE)
+            drawerLayout.closeDrawer(GravityCompat.END)
+            pickAudioFile()
+        }
+        findViewById<View>(R.id.btnRescanModels).setOnClickListener {
+            inlineModels.refresh()
+            updateModelCard()
+            toast("已重新扫描模型目录")
+        }
+
+        btnTestGemini.setOnClickListener { testGemini() }
+        findViewById<Button>(R.id.btnExportTxt).setOnClickListener { export(false) }
+        findViewById<Button>(R.id.btnExportSrt).setOnClickListener { export(true) }
+        findViewById<Button>(R.id.btnClearAll).setOnClickListener { confirmClearFinals() }
+    }
+
+    private fun selectInputSource(src: InputSource) {
+        selectedSource = src
+        updateInputSourceUi()
+        updateOverviewSummaries()
+    }
+
+    private fun updateInputSourceUi() {
+        val segs = listOf(segMic to InputSource.MIC, segFile to InputSource.FILE, segSystem to InputSource.SYSTEM)
+        for ((tv, s) in segs) {
+            val active = selectedSource == s
+            tv.setBackgroundResource(if (active) R.drawable.bg_pill_obsidian else 0)
+            tv.setTextColor(Ui.color(this, if (active) R.color.on_obsidian else R.color.text_secondary))
+        }
+        divSeg1.visibility = if (selectedSource == InputSource.MIC || selectedSource == InputSource.FILE) View.INVISIBLE else View.VISIBLE
+        divSeg2.visibility = if (selectedSource == InputSource.FILE || selectedSource == InputSource.SYSTEM) View.INVISIBLE else View.VISIBLE
+        boxFileOptions.visibility = if (selectedSource == InputSource.FILE) View.VISIBLE else View.GONE
+    }
+
+    private fun sourceShortLabel(): String = when (selectedSource) {
+        InputSource.MIC -> "麦克风"
+        InputSource.FILE -> "文件"
+        InputSource.SYSTEM -> "内录"
+    }
+
+    private fun onRecordButtonClicked() {
+        if (isCaptureActive()) {
+            // 停止录音并定稿当前草稿句
+            pipeline?.flush()
+            stopAllSources(keepPendingDraft = currentDraftText.isNotBlank())
+            return
+        }
+        when (selectedSource) {
+            InputSource.MIC -> toggleMic()
+            InputSource.FILE -> pickAudioFile()
+            InputSource.SYSTEM -> openSystemCapture()
+        }
+    }
+
+    private fun isCaptureActive(): Boolean =
+        mic?.isRunning == true || playback?.isRunning == true || fileStreamingActive
+
+    // ══════════════════════ 动态芯片（语言与线程） ══════════════════════
+
+    private fun buildLangChips() {
+        rowLangQuick.removeAllViews()
+        val allLangs = LangPolicy.langsFor(settings.kind)
+        val quick = LangPolicy.quickFor(settings.kind)
+        if (quick.isEmpty()) {
+            rowLangQuick.visibility = View.GONE
+            rowMoreLang.visibility = View.GONE
+            return
+        }
+        rowLangQuick.visibility = View.VISIBLE
+        rowMoreLang.visibility = if (allLangs.size > quick.size) View.VISIBLE else View.GONE
+        val isExtraSelected = settings.languageLock && settings.language !in quick && settings.language in allLangs
+        btnMoreLang.text = if (isExtraSelected) "已选：${LangPolicy.label(settings.language)} ▾" else "更多语种 ▾"
+        btnMoreLang.setTextColor(Ui.color(this, if (isExtraSelected) R.color.text_primary else R.color.text_muted))
+
+        val gap = Ui.dim(this, R.dimen.chip_gap)
+        quick.forEachIndexed { idx, code ->
+            val selected = settings.languageLock && settings.language == code
+            val nameOnly = langNameOnly(code)
+            val chipBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundResource(if (selected) R.drawable.bg_pill_rect_obsidian else R.drawable.bg_pill_rect_muted)
+                isClickable = true
+                isFocusable = true
+                Ui.pad(this, 6, 8, 6, 8)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = gap
+                }
+                setOnClickListener {
+                    settings = settings.copy(language = code, languageLock = true).sanitized()
+                    saveSettings()
+                    applySettingsToUi()
+                    onLanguageChanged()
+                }
+            }
+            chipBox.addView(TextView(this).apply {
+                text = nameOnly
+                Ui.textSize(this, R.dimen.fs_body_s)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(Ui.color(this@MainActivity, if (selected) R.color.on_obsidian else R.color.text_primary))
+                maxLines = 1
+            })
+            chipBox.addView(TextView(this).apply {
+                text = code
+                Ui.textSize(this, R.dimen.fs_micro)
+                setTextColor(Ui.color(this@MainActivity, if (selected) R.color.on_obsidian else R.color.text_muted))
+                alpha = if (selected) 0.78f else 1f
+                maxLines = 1
+            })
+            rowLangQuick.addView(chipBox)
+        }
     }
 
     private fun buildThreadChips() {
         rowThreads.removeAllViews()
-        for (t in listOf(1, 2, 4, 6, 8)) {
-            rowThreads.addView(chip("$t", settings.threads == t) {
-                settings = settings.copy(threads = t).sanitized()
-                saveSettings()
-                buildThreadChips()
-                reloadModel()
-            }.apply { contentDescription = "${t} 线程" })
+        val gap = Ui.dim(this, R.dimen.chip_gap)
+        val list = listOf(1, 2, 4, 6, 8)
+        list.forEachIndexed { idx, t ->
+            val selected = settings.threads == t
+            val tv = TextView(this).apply {
+                text = "$t"
+                contentDescription = "${t} 线程"
+                gravity = Gravity.CENTER
+                maxLines = 1
+                isSingleLine = true
+                Ui.textSize(this, R.dimen.fs_body_s)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                fontFeatureSettings = "tnum"
+                setBackgroundResource(if (selected) R.drawable.bg_pill_rect_obsidian else R.drawable.bg_pill_rect_muted)
+                setTextColor(Ui.color(this@MainActivity, if (selected) R.color.on_obsidian else R.color.text_primary))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, Ui.dim(this@MainActivity, R.dimen.chip_h), 1f).apply {
+                    if (idx > 0) marginStart = gap
+                }
+                setOnClickListener {
+                    settings = settings.copy(threads = t).sanitized()
+                    saveSettings()
+                    buildThreadChips()
+                    updateOverviewSummaries()
+                    reloadModel()
+                }
+            }
+            rowThreads.addView(tv)
         }
     }
 
-    private fun buildLangChips() {
-        rowLangQuick.removeAllViews()
-        for (code in LangPolicy.quickFor(settings.kind)) {
-            rowLangQuick.addView(chip(LangPolicy.label(code), settings.language == code) {
-                settings = settings.copy(language = code, languageLock = true).sanitized()
-                saveSettings()
-                applySettingsToUi()
-                onLanguageChanged()
-            })
-        }
-    }
-
-    private fun bindModelList() {
-        findViewById<Button>(R.id.btnManageModels).setOnClickListener { modelDialog.show() }
-        findViewById<Button>(R.id.btnReloadModel).setOnClickListener { reloadModel() }
-        findViewById<Button>(R.id.btnMic).setOnClickListener { toggleMic() }
-        findViewById<Button>(R.id.btnFile).setOnClickListener { pickAudioFile() }
-        findViewById<Button>(R.id.btnSystem).setOnClickListener { openSystemCapture() }
-        findViewById<Button>(R.id.btnSample).setOnClickListener { startSample() }
-        findViewById<Button>(R.id.btnPickFile).setOnClickListener { pickAudioFile() }
-        findViewById<Button>(R.id.btnTestGemini).setOnClickListener { testGemini() }
-        findViewById<Button>(R.id.btnFlush).setOnClickListener { pipeline?.flush() }
-        findViewById<Button>(R.id.btnClear).setOnClickListener { clearFinals() }
-        findViewById<Button>(R.id.btnCopy).setOnClickListener { copyAll() }
-        findViewById<Button>(R.id.btnTxt).setOnClickListener { export(false) }
-        findViewById<Button>(R.id.btnSrt).setOnClickListener { export(true) }
-    }
+    // ══════════════════════ 参数监听器绑定 ══════════════════════
 
     private fun bindSettings() {
         swRolling.setOnCheckedChangeListener { _, v ->
+            if (syncingUi) return@setOnCheckedChangeListener
             settings = settings.copy(rollingPreview = v)
-            saveSettings(); reloadModel()
+            saveSettings()
+            updateOverviewSummaries()
+            reloadModel()
         }
         sbPreview.setOnSeekBarChangeListener(object : SimpleSeek() {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (syncingUi) return
                 settings = settings.copy(previewIntervalMs = 200 + p * 100).sanitized()
-                Ui.labelValue(tvPreviewLabel, "草稿间隔", "${settings.previewIntervalMs} ms")
-                if (fromUser) saveSettings()
+                tvPreviewVal.text = "${settings.previewIntervalMs} ms"
+                if (fromUser) {
+                    saveSettings()
+                    updateOverviewSummaries()
+                }
             }
             override fun onStopTrackingChange() { reloadModel() }
         })
         sbVadThr.setOnSeekBarChangeListener(object : SimpleSeek() {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (syncingUi) return
                 settings = settings.copy(vadThreshold = 0.1f + p / 100f).sanitized()
-                Ui.labelValue(tvVadThrLabel, "VAD 阈值", String.format(Locale.US, "%.2f", settings.vadThreshold))
-                if (fromUser) saveSettings()
+                tvVadThrVal.text = String.format(Locale.US, "%.2f", settings.vadThreshold)
+                if (fromUser) {
+                    saveSettings()
+                    updateOverviewSummaries()
+                }
             }
             override fun onStopTrackingChange() { reloadModel() }
         })
         sbVadSil.setOnSeekBarChangeListener(object : SimpleSeek() {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (syncingUi) return
                 settings = settings.copy(vadMinSilence = 0.2f + p / 100f).sanitized()
-                Ui.labelValue(tvVadSilLabel, "静音停顿", String.format(Locale.US, "%.2f s", settings.vadMinSilence))
-                if (fromUser) saveSettings()
+                tvVadSilVal.text = String.format(Locale.US, "%.2f s", settings.vadMinSilence)
+                if (fromUser) {
+                    saveSettings()
+                    updateOverviewSummaries()
+                }
             }
             override fun onStopTrackingChange() { reloadModel() }
         })
         sbVadMax.setOnSeekBarChangeListener(object : SimpleSeek() {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (syncingUi) return
                 settings = settings.copy(vadMaxSpeech = 5f + p / 10f).sanitized()
-                Ui.labelValue(tvVadMaxLabel, "最大句长", "${settings.vadMaxSpeech.toInt()} s")
-                if (fromUser) saveSettings()
+                tvVadMaxVal.text = "${settings.vadMaxSpeech.toInt()} s"
+                if (fromUser) {
+                    saveSettings()
+                    updateOverviewSummaries()
+                }
             }
             override fun onStopTrackingChange() { reloadModel() }
         })
         sbCtx.setOnSeekBarChangeListener(object : SimpleSeek() {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (syncingUi) return
                 settings = settings.copy(contextSentences = p)
-                Ui.labelValue(tvCtxLabel, "附加上下文句数", "$p")
-                if (fromUser) saveSettings()
+                tvCtxVal.text = "$p 句"
+                if (fromUser) {
+                    saveSettings()
+                    updateOverviewSummaries()
+                }
             }
         })
         swLangLock.setOnCheckedChangeListener { _, v ->
+            if (syncingUi) return@setOnCheckedChangeListener
             settings = settings.copy(languageLock = v).sanitized()
-            saveSettings(); applySettingsToUi(); onLanguageChanged()
-        }
-        spLang.onItemSelectedListener = object : SimpleItemSelected() {
-            override fun onSelected(pos: Int) {
-                val code = LangPolicy.langsFor(settings.kind).getOrNull(pos) ?: return
-                if (code == settings.language) return
-                settings = settings.copy(language = code).sanitized()
-                saveSettings(); applySettingsToUi(); onLanguageChanged()
-            }
+            saveSettings()
+            applySettingsToUi()
+            onLanguageChanged()
         }
         etPrompt.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) applyPrompt()
         }
-        swAutoTranslate.setOnCheckedChangeListener { _, v ->
-            // 回填控件时不触发（启动时 autoTranslate 为 true 的老用户不该一进 App 就弹窗）
+
+        val handleAutoTranslateToggle: (Switch, Boolean) -> Unit = { sw, v ->
+            if (!syncingUi) {
+                if (v && needsCloudConsent()) {
+                    requestCloudConsent { accepted ->
+                        if (accepted) {
+                            settings = settings.copy(autoTranslate = true)
+                            saveSettings()
+                            syncTranslateSwitches(true)
+                            updateOverviewSummaries()
+                        } else {
+                            syncTranslateSwitches(false)
+                        }
+                    }
+                } else {
+                    settings = settings.copy(autoTranslate = v)
+                    saveSettings()
+                    syncTranslateSwitches(v)
+                    updateOverviewSummaries()
+                }
+            }
+        }
+        swAutoTranslate.setOnCheckedChangeListener { _, v -> handleAutoTranslateToggle(swAutoTranslate, v) }
+        swOverviewTranslate.setOnCheckedChangeListener { _, v -> handleAutoTranslateToggle(swOverviewTranslate, v) }
+
+        swBilingual.setOnCheckedChangeListener { _, v ->
             if (syncingUi) return@setOnCheckedChangeListener
             if (v && needsCloudConsent()) {
                 requestCloudConsent { accepted ->
                     if (accepted) {
-                        settings = settings.copy(autoTranslate = true)
-                        saveSettings()
+                        onBilingualModeChanged(true)
                     } else {
-                        // 回退开关；isChecked=false 会再回调一次本监听器，走下面的普通分支
-                        swAutoTranslate.isChecked = false
+                        syncingUi = true
+                        swBilingual.isChecked = false
+                        syncingUi = false
                     }
                 }
                 return@setOnCheckedChangeListener
             }
-            settings = settings.copy(autoTranslate = v)
-            saveSettings()
+            onBilingualModeChanged(v)
         }
+
         spEngine.onItemSelectedListener = object : SimpleItemSelected() {
             override fun onSelected(pos: Int) {
                 if (syncingUi || suppressEnginePick) return
                 val picked = engineIds.getOrNull(pos) ?: return
-                // 引擎切到云端且自动翻译已开：同样要过一次隐私确认，否则用户以为「只转写」
-                if (picked != settings.translateEngine && settings.autoTranslate &&
+                if (picked != settings.translateEngine && (settings.autoTranslate || settings.bilingualMode) &&
                     needsCloudConsent(picked)
                 ) {
                     requestCloudConsent { accepted ->
@@ -545,27 +916,54 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         }
         spTarget.onItemSelectedListener = object : SimpleItemSelected() {
             override fun onSelected(pos: Int) {
+                if (syncingUi) return
                 settings = settings.copy(targetLang = targetCodes[pos])
                 saveSettings()
+                updateOverviewSummaries()
             }
         }
         spGeminiModel.onItemSelectedListener = object : SimpleItemSelected() {
             override fun onSelected(pos: Int) {
+                if (syncingUi) return
                 settings = settings.copy(geminiModel = Gemini.MODELS[pos])
                 saveSettings()
+                updateOverviewSummaries()
             }
         }
         etKey.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) {
-                prefs.geminiKey = etKey.text.toString()
-                tvGeminiState.text = "Key：${prefs.maskedKey()}"
-            }
+            if (!hasFocus) commitKeyInput()
         }
         etProxy.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) {
-                settings = settings.copy(proxyUrl = etProxy.text.toString().trim())
-                saveSettings()
-            }
+            if (!hasFocus) commitProxyInput()
+        }
+    }
+
+    private fun syncTranslateSwitches(checked: Boolean) {
+        syncingUi = true
+        swAutoTranslate.isChecked = checked
+        swOverviewTranslate.isChecked = checked
+        syncingUi = false
+    }
+
+    private fun commitPendingTextInputs() {
+        applyPrompt()
+        commitKeyInput()
+        commitProxyInput()
+    }
+
+    private fun commitKeyInput() {
+        val raw = etKey.text.toString().trim()
+        if (raw != prefs.geminiKey) {
+            prefs.geminiKey = raw
+            updateTranslateStatusUi()
+        }
+    }
+
+    private fun commitProxyInput() {
+        val raw = etProxy.text.toString().trim()
+        if (raw != settings.proxyUrl) {
+            settings = settings.copy(proxyUrl = raw)
+            saveSettings()
         }
     }
 
@@ -582,49 +980,99 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         prefs.settings = settings
     }
 
-    // ---------------- 翻译引擎 / 隐私 ----------------
+    // ══════════════════════ 翻译引擎与隐私确认 ══════════════════════
 
-    /** 应用一个翻译引擎选择（原 spEngine 回调体，原样搬出来复用） */
     private fun applyEngine(picked: String) {
         settings = settings.copy(translateEngine = picked)
         saveSettings()
-        val needsKey = FreeTranslateParse.needsKey(settings.translateEngine)
-        etKey.isEnabled = needsKey
-        spGeminiModel.isEnabled = needsKey
-        etKey.alpha = if (needsKey) 1f else 0.4f
-        spGeminiModel.alpha = if (needsKey) 1f else 0.4f
-        if (FreeTranslateParse.isLocal(settings.translateEngine)) {
-            val mt = OrtMt.Engine.of(
-                if (settings.translateEngine == FreeTranslateParse.LOCAL_OPUS) "opus" else "nllb"
-            )
+        updateTranslateVisibility()
+        updateTranslateStatusUi()
+        updateOverviewSummaries()
+    }
+
+    private fun updateTranslateVisibility() {
+        val engineId = FreeTranslateParse.normalize(settings.translateEngine)
+        val isGemini = FreeTranslateParse.needsKey(engineId)
+        val isLocal = FreeTranslateParse.isLocal(engineId)
+
+        rowGeminiModel.visibility = if (isGemini) View.VISIBLE else View.GONE
+        boxContextSlider.visibility = if (isGemini) View.VISIBLE else View.GONE
+        boxApiKey.visibility = if (isGemini) View.VISIBLE else View.GONE
+        boxCloudTest.visibility = if (isLocal) View.GONE else View.VISIBLE
+        boxProxy.visibility = if (isLocal) View.GONE else View.VISIBLE
+    }
+
+    private fun updateTranslateStatusUi() {
+        val engineId = FreeTranslateParse.normalize(settings.translateEngine)
+        val isGemini = FreeTranslateParse.needsKey(engineId)
+        val isLocal = FreeTranslateParse.isLocal(engineId)
+
+        if (isLocal) {
+            val mt = OrtMt.Engine.of(if (engineId == FreeTranslateParse.LOCAL_OPUS) "opus" else "nllb")
             val installed = ortMt.isInstalled(mt)
             val sizeMb = if (installed) ortMt.requiredBytes(mt) / 1048576 else 0
             if (installed) {
-                Ui.statusWithNote(
-                    tvGeminiState,
-                    "本地模型已就位 ${sizeMb} MB",
-                    FreeTranslateParse.hint(settings.translateEngine),
-                    Ui.Tone.OK
-                )
+                Ui.statusWithNote(tvGeminiState, "本地模型已就位 $sizeMb MB", FreeTranslateParse.hint(engineId), Ui.Tone.OK)
             } else {
                 Ui.statusWithNote(
                     tvGeminiState,
                     "本地模型未安装",
-                    "把电脑上 models/onnx/ 用 adb push 到 Android/data/com.yg.frenchasr/files/models/onnx/",
+                    "把电脑上 models/onnx/ 推送到 Android/data/$packageName/files/models/onnx/",
                     Ui.Tone.WARN
                 )
             }
+        } else if (isGemini) {
+            val dirDesc = if (settings.bilingualMode) {
+                "${langNameOnly(settings.bilingualLangA)} ⇄ ${langNameOnly(settings.bilingualLangB)}"
+            } else {
+                "→ ${Gemini.targetName(settings.targetLang)}"
+            }
+            if (prefs.hasKey()) {
+                setTestPill(Ui.Tone.OK, "正常 · 测试")
+                tvGeminiState.text = "Key：${prefs.maskedKey()} · ${settings.geminiModel} · $dirDesc"
+            } else {
+                setTestPill(Ui.Tone.WARN, "未填 Key · 测试")
+                tvGeminiState.text = "填写 Gemini API Key 后可同时做上下文纠错与翻译"
+            }
+            tvGeminiState.setTextColor(Ui.color(this, R.color.text_muted))
         } else {
-            Ui.statusWithNote(
-                tvGeminiState,
-                FreeTranslateParse.label(settings.translateEngine),
-                FreeTranslateParse.hint(settings.translateEngine),
-                Ui.Tone.NEUTRAL
-            )
+            val dirDesc = if (settings.bilingualMode) {
+                "${langNameOnly(settings.bilingualLangA)} ⇄ ${langNameOnly(settings.bilingualLangB)}"
+            } else {
+                "→ ${Gemini.targetName(settings.targetLang)}"
+            }
+            setTestPill(Ui.Tone.OK, "正常 · 测试")
+            tvGeminiState.text = "${FreeTranslateParse.hint(engineId)} · $dirDesc"
+            tvGeminiState.setTextColor(Ui.color(this, R.color.text_muted))
         }
     }
 
-    /** 用户在隐私确认里点了取消：把下拉拨回当前设置里的引擎 */
+    private fun setTestPill(tone: Ui.Tone, label: String) {
+        tvTestPill.text = label
+        when (tone) {
+            Ui.Tone.OK -> {
+                btnTestGemini.setBackgroundResource(R.drawable.bg_pill_ready)
+                dotTranslateStatus.setBackgroundResource(R.drawable.bg_dot_ready)
+                tvTestPill.setTextColor(Ui.color(this, R.color.status_ready))
+            }
+            Ui.Tone.ERR -> {
+                btnTestGemini.setBackgroundResource(R.drawable.bg_pill_warning)
+                dotTranslateStatus.setBackgroundResource(R.drawable.bg_dot_warning)
+                tvTestPill.setTextColor(Ui.color(this, R.color.status_warning))
+            }
+            Ui.Tone.WARN, Ui.Tone.ACCENT -> {
+                btnTestGemini.setBackgroundResource(R.drawable.bg_pill_loading)
+                dotTranslateStatus.setBackgroundResource(R.drawable.bg_dot_loading)
+                tvTestPill.setTextColor(Ui.color(this, R.color.status_loading))
+            }
+            Ui.Tone.NEUTRAL -> {
+                btnTestGemini.setBackgroundResource(R.drawable.bg_pill_muted)
+                dotTranslateStatus.setBackgroundResource(R.drawable.bg_dot_muted)
+                tvTestPill.setTextColor(Ui.color(this, R.color.text_muted))
+            }
+        }
+    }
+
     private fun revertEngineSelection() {
         suppressEnginePick = true
         spEngine.setSelection(
@@ -634,16 +1082,11 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         suppressEnginePick = false
     }
 
-    /** 选中的是不是「云端引擎且还没确认过授权」 */
     private fun needsCloudConsent(engineId: String = settings.translateEngine): Boolean {
         val id = FreeTranslateParse.normalize(engineId)
         return !FreeTranslateParse.isLocal(id) && !prefs.cloudTranslateConsented
     }
 
-    /**
-     * 首次开启云端翻译的隐私确认：把「什么会离开手机」说清楚。
-     * 同意 → 记 prefs.cloudTranslateConsented 并执行 [onResult] with true；取消/返回 → false。
-     */
     private fun requestCloudConsent(onResult: (Boolean) -> Unit) {
         AlertDialog.Builder(this)
             .setTitle("开启云端翻译？")
@@ -662,62 +1105,164 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             .show()
     }
 
-    // ---------------- 模型 ----------------
+    // ══════════════════════ 状态与总览摘要 ══════════════════════
 
-    private fun updateModelCard() {
-        val spec = settings.model
-        val st = models.status(spec)
-        tvModel.text = spec.label
-        val langText = when {
-            !spec.lockedLanguages -> "语言：自动检测"
-            settings.langDecision.lockSupported -> "语言：锁定 ${LangPolicy.label(settings.language)}"
-            else -> "语言：锁定 ${LangPolicy.label(settings.language)}（该模型不支持，忽略）"
+    private fun setState(text: String, tone: Ui.Tone = Ui.Tone.NEUTRAL) {
+        tvDrawerStatus.text = text
+        val (dotRes, pillRes, textColorRes) = when (tone) {
+            Ui.Tone.OK -> Triple(R.drawable.bg_dot_ready, R.drawable.bg_pill_ready, R.color.status_ready)
+            Ui.Tone.WARN, Ui.Tone.ACCENT -> Triple(R.drawable.bg_dot_loading, R.drawable.bg_pill_loading, R.color.status_loading)
+            Ui.Tone.ERR -> Triple(R.drawable.bg_dot_warning, R.drawable.bg_pill_warning, R.color.status_warning)
+            Ui.Tone.NEUTRAL -> Triple(R.drawable.bg_dot_muted, R.drawable.bg_pill_muted, R.color.text_muted)
         }
-        val sizeText = when (st.state) {
-            ModelManager.State.READY -> "已就绪 · ${Fmt.mb(st.bytes)}"
-            ModelManager.State.PARTIAL -> "不完整 · 需重新下载"
-            ModelManager.State.MISSING -> "未安装"
-        }
-        tvModelHint.text = "$sizeText · $langText · 线程 ${settings.threads}"
-        tvPromptSupport.text = "提示词支持：" + when (spec.promptSupport) {
-            "full" -> "本地热词 + Gemini 上下文（per-stream，即时生效）"
-            "partial" -> "本地热词（改热词需重建）+ Gemini 上下文"
-            else -> "仅 Gemini 上下文（该模型本身不支持热词）"
-        }
+        dotModelStatus.setBackgroundResource(dotRes)
+        dotDrawerStatus.setBackgroundResource(dotRes)
+        pillDrawerStatus.setBackgroundResource(pillRes)
+        tvDrawerStatus.setTextColor(Ui.color(this, textColorRes))
     }
 
-    private fun reloadModel(onReady: (() -> Unit)? = null) {
-        if (modelLoading) return
+    private fun displayModelTitle(spec: ModelSpec): String = when (spec.id) {
+        "canary-180m" -> "Canary-180M"
+        "whisper-turbo" -> "Whisper-Large-v3"
+        "qwen3-asr" -> "Qwen3-ASR"
+        "cohere-2b" -> "Cohere-Transcribe"
+        else -> spec.short
+    }
+
+    private fun langNameOnly(code: String): String =
+        LangPolicy.label(code).substringBefore(' ').ifBlank { code }
+
+    private fun langPairBadge(a: String, b: String): String =
+        "${langNameOnly(a)} ${a.uppercase(Locale.US)} ⇄ ${langNameOnly(b)} ${b.uppercase(Locale.US)}"
+
+    private fun updateModelCard() {
+        val s = settings
+        val spec = s.model
+        val langSub = when {
+            s.bilingualMode -> "${langNameOnly(s.bilingualLangA)} ⇄ ${langNameOnly(s.bilingualLangB)}"
+            !spec.lockedLanguages -> "自动检测"
+            s.langDecision.language.isBlank() -> "自动检测"
+            else -> langNameOnly(s.langDecision.language)
+        }
+        tvSubtitle.text = "${displayModelTitle(spec)} · $langSub"
+
+        val supportsPrompt = spec.promptSupport != "none" || FreeTranslateParse.usesContext(s.translateEngine)
+        boxPrompt.alpha = if (supportsPrompt) 1f else 0.5f
+        tvPromptSupport.text = when (spec.promptSupport) {
+            "full" -> "支持本地热词（即时生效）与云端上下文"
+            "partial" -> "支持本地热词（改后自动重载）与云端上下文"
+            else -> "该模型不支持本地热词，仅用于 Gemini 翻译上下文"
+        }
+        updateOverviewSummaries()
+        inlineModels.refresh()
+    }
+
+    private fun updateOverviewSummaries() {
+        val s = settings
+        val langShort = when {
+            !s.model.lockedLanguages || s.langDecision.language.isBlank() -> "自动"
+            else -> "${langNameOnly(s.langDecision.language)} ${s.langDecision.language.uppercase(Locale.US)}"
+        }
+        tvOverviewModelSub.text = "${displayModelTitle(s.model)} · ${sourceShortLabel()} · $langShort · ${s.threads} 线程"
+
+        val engName = engineShortLabel(s.translateEngine)
+        val tgtName = if (s.bilingualMode) {
+            "${langNameOnly(s.bilingualLangA)} ⇄ ${langNameOnly(s.bilingualLangB)}"
+        } else {
+            Gemini.targetName(s.targetLang)
+        }
+        tvOverviewTranslateSub.text = if (FreeTranslateParse.usesContext(s.translateEngine)) {
+            "$engName · $tgtName · 上下文 ${s.contextSentences} 句"
+        } else {
+            "$engName · $tgtName"
+        }
+
+        val draftTag = if (s.rollingPreview) "边说边刷" else "仅定稿"
+        tvOverviewParamsSub.text = String.format(
+            Locale.US,
+            "%s · VAD %.2f · 停顿 %.2fs",
+            draftTag,
+            s.vadThreshold,
+            s.vadMinSilence
+        )
+        btnBiPairPill.text = langPairBadge(s.bilingualLangA, s.bilingualLangB)
+    }
+
+    private fun updateTelemetryFooter() {
+        val parts = ArrayList<String>(3)
+        if (lastInferText.isNotEmpty()) parts.add(lastInferText)
+        if (lastRtfText.isNotEmpty()) parts.add(lastRtfText)
+        parts.add(lastRssText)
+        tvTelemetryFooter.text = parts.joinToString(" · ")
+    }
+
+    // ══════════════════════ 首次启动引导 ══════════════════════
+
+    private fun showOnboarding(initialHasReadyModel: Boolean = false) {
+        if (onboarding == null) {
+            onboarding = OnboardingDialogController(
+                activity = this,
+                models = models,
+                onApplyPresetAndLoad = { preset, onLoaded ->
+                    settings = OnboardingFlow.applyPreset(settings, preset)
+                    saveSettings()
+                    applySettingsToUi()
+                    updateModelCard()
+                    inlineModels.refresh()
+                    reloadModel { ok -> onLoaded(ok) }
+                },
+                onRunSample = { startSample() },
+                onStartSpeaking = { toggleMic() },
+                onComplete = {
+                    prefs.onboardingCompleted = true
+                    updateModelCard()
+                    inlineModels.refresh()
+                },
+                onToast = { msg -> toast(msg) }
+            )
+        }
+        onboarding?.show(initialHasReadyModel)
+    }
+
+    // ══════════════════════ 模型加载与管线 ══════════════════════
+
+    private fun reloadModel(onResult: ((Boolean) -> Unit)? = null) {
+        if (modelLoading) {
+            onResult?.invoke(false)
+            return
+        }
         val s = settings
         if (models.status(s.model).state != ModelManager.State.READY) {
             updateModelCard()
             setState("未安装", Ui.Tone.WARN)
+            onResult?.invoke(false)
             return
         }
         modelLoading = true
         stopPipeline()
         setState("加载中", Ui.Tone.ACCENT)
-        android.util.Log.i("ASR", "load begin: " + s.modelId + " threads=" + s.threads + " lang=" + s.engineLanguage)
+        val loadLang = desiredEngineLanguage(s)
+        android.util.Log.i("ASR", "load begin: ${s.modelId} threads=${s.threads} lang=$loadLang")
         Thread({
             val ok = try {
-                engine.ensure(s.modelId, models.root, s.threads, s.engineLanguage, s.hotwords, assets)
+                engine.ensure(s.modelId, models.root, s.threads, loadLang, s.hotwords, assets)
             } catch (t: Throwable) {
                 android.util.Log.e("ASR", "load failed", t)
                 false
             }
-            android.util.Log.i("ASR", "load done ok=" + ok + " ms=" + engine.loadMs + " err=" + engine.loadError)
+            android.util.Log.i("ASR", "load done ok=$ok ms=${engine.loadMs} err=${engine.loadError}")
             runOnUiThread {
                 modelLoading = false
                 if (ok) {
                     setState("已就绪", Ui.Tone.OK)
                     rebuildPipeline()
-                    onReady?.invoke()
                     if (autotest) startAutotest()
                 } else {
-                    setState("失败", Ui.Tone.ERR)
-                    tvModelHint.text = engine.loadError ?: "未知错误"
+                    setState("加载失败", Ui.Tone.ERR)
+                    toast("模型加载失败：${engine.loadError ?: "未知错误"}")
                 }
                 updateModelCard()
+                onResult?.invoke(ok)
             }
         }, "model-load").start()
     }
@@ -736,6 +1281,212 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         )
         vad = v
         pipeline = Pipeline(engine, v, s, this).also { it.start() }
+        syncBilingualPipelineOverride()
+    }
+
+    // ══════════════════════ 双语双向对话 ══════════════════════
+
+    private fun desiredEngineLanguage(s: AsrSettings): String =
+        BilingualRouter.effectiveEngineLanguage(
+            kind = s.kind,
+            bilingualMode = s.bilingualMode,
+            activeSide = activeSpeakerSide,
+            config = s.bilingualConfig,
+            singleLang = s.language,
+            singleLock = s.languageLock
+        )
+
+    private fun onBilingualModeChanged(enabled: Boolean) {
+        settings = settings.copy(bilingualMode = enabled).sanitized()
+        if (enabled && BilingualRouter.interactionFor(settings.kind) == BilingualInteraction.DUAL_BUTTON) {
+            // 若当前默认侧不被模型支持（例如 Canary 的 zh），优先切到受支持的一侧并明确提示
+            val curLang = if (activeSpeakerSide == SpeakerSide.A) settings.bilingualLangA else settings.bilingualLangB
+            if (!BilingualRouter.isSideSupported(settings.kind, curLang)) {
+                val otherSide = if (activeSpeakerSide == SpeakerSide.A) SpeakerSide.B else SpeakerSide.A
+                val otherLang = if (otherSide == SpeakerSide.A) settings.bilingualLangA else settings.bilingualLangB
+                if (BilingualRouter.isSideSupported(settings.kind, otherLang)) {
+                    activeSpeakerSide = otherSide
+                }
+                BilingualRouter.modelWarning(settings.kind, settings.bilingualConfig)?.let { toast(it) }
+            }
+        }
+        saveSettings()
+        applySettingsToUi()
+        updateModelCard()
+        syncBilingualPipelineOverride(rebuildCanaryIfNeeded = true)
+        if (isCaptureActive()) {
+            chatAdapter.setDraft(buildDraftItem(currentDraftText, speaking = lastSpeaking == true))
+        }
+    }
+
+    private fun selectSpeakerSide(side: SpeakerSide) {
+        val s = settings
+        val lang = if (side == SpeakerSide.A) s.bilingualLangA else s.bilingualLangB
+        if (!BilingualRouter.isSideSupported(s.kind, lang)) {
+            toast("${displayModelTitle(s.model)} 不支持 ${LangPolicy.label(lang)}，请切到 Cohere / Qwen3-ASR 或更换语言对")
+            return
+        }
+        val changed = activeSpeakerSide != side
+        activeSpeakerSide = side
+        if (changed) {
+            // 先用旧说话人/旧语种原子 flush 残留音频，再切到新语种，根治 A↔B 异步串台
+            pipeline?.switchSpeaker(lang, side)
+            currentDraftText = ""
+            if (isCaptureActive()) {
+                currentDraftWallTime = nowClock()
+                chatAdapter.setDraft(buildDraftItem("", speaking = false))
+            }
+        } else {
+            pipeline?.languageOverride = lang
+            pipeline?.speakerSide = side
+        }
+        updateBilingualUi(s)
+        syncBilingualPipelineOverride(rebuildCanaryIfNeeded = true)
+        if (changed) toast("当前说话语种：${LangPolicy.label(lang)}")
+    }
+
+    private fun syncBilingualPipelineOverride(rebuildCanaryIfNeeded: Boolean = false) {
+        val s = settings
+        if (!s.bilingualMode) {
+            pipeline?.languageOverride = null
+            pipeline?.speakerSide = null
+            if (rebuildCanaryIfNeeded && s.kind == ModelKind.CANARY && engine.ready && engine.language != s.engineLanguage) {
+                Thread {
+                    val ok = engine.ensure(s.modelId, models.root, s.threads, s.engineLanguage, s.hotwords, assets)
+                    runOnUiThread {
+                        if (ok) rebuildPipeline() else toast("Canary 恢复语种失败：${engine.loadError}")
+                    }
+                }.start()
+            }
+            return
+        }
+        val interaction = BilingualRouter.interactionFor(s.kind)
+        if (interaction == BilingualInteraction.AUTO_DETECT) {
+            pipeline?.languageOverride = if (s.kind == ModelKind.WHISPER) "" else null
+            pipeline?.speakerSide = null
+            return
+        }
+        val activeLang = desiredEngineLanguage(s)
+        pipeline?.languageOverride = activeLang
+        pipeline?.speakerSide = activeSpeakerSide
+        if (rebuildCanaryIfNeeded && s.kind == ModelKind.CANARY && activeLang in LangPolicy.CANARY_LANGS && engine.ready && engine.language != activeLang) {
+            Thread {
+                val ok = engine.ensure(s.modelId, models.root, s.threads, activeLang, s.hotwords, assets)
+                runOnUiThread {
+                    if (ok) rebuildPipeline() else toast("Canary 切语种失败：${engine.loadError}")
+                }
+            }.start()
+        }
+    }
+
+    private fun updateBilingualUi(s: AsrSettings) {
+        swBilingual.isChecked = s.bilingualMode
+        btnBiPairPill.text = langPairBadge(s.bilingualLangA, s.bilingualLangB)
+
+        val interaction = BilingualRouter.interactionFor(s.kind)
+        val isDual = s.bilingualMode && interaction == BilingualInteraction.DUAL_BUTTON
+        bilingualBar.visibility = if (isDual) View.VISIBLE else View.GONE
+
+        if (isDual) {
+            val aSupported = BilingualRouter.isSideSupported(s.kind, s.bilingualLangA)
+            val bSupported = BilingualRouter.isSideSupported(s.kind, s.bilingualLangB)
+            btnSpeakA.text = "A · ${langNameOnly(s.bilingualLangA)}"
+            btnSpeakB.text = "B · ${langNameOnly(s.bilingualLangB)}"
+            val aActive = activeSpeakerSide == SpeakerSide.A && aSupported
+            val bActive = activeSpeakerSide == SpeakerSide.B && bSupported
+            btnSpeakA.setBackgroundResource(if (aActive) R.drawable.bg_pill_obsidian else R.drawable.bg_pill_muted_clickable)
+            btnSpeakA.setTextColor(Ui.color(this, if (aActive) R.color.on_obsidian else R.color.text_primary))
+            btnSpeakA.alpha = if (aSupported) 1f else 0.45f
+            btnSpeakB.setBackgroundResource(if (bActive) R.drawable.bg_pill_obsidian else R.drawable.bg_pill_muted_clickable)
+            btnSpeakB.setTextColor(Ui.color(this, if (bActive) R.color.on_obsidian else R.color.text_primary))
+            btnSpeakB.alpha = if (bSupported) 1f else 0.45f
+        }
+
+        if (!s.bilingualMode) {
+            tvBiHint.visibility = View.GONE
+            return
+        }
+        val modelWarn = BilingualRouter.modelWarning(s.kind, s.bilingualConfig)
+        tvBiHint.visibility = View.VISIBLE
+        tvBiHint.text = when {
+            modelWarn != null -> modelWarn
+            interaction == BilingualInteraction.DUAL_BUTTON ->
+                "双按钮模式：主界面底部点 A / B 切换说话人语种"
+            else ->
+                "自动监听：持续收音并自动分辨 ${langNameOnly(s.bilingualLangA)} / ${langNameOnly(s.bilingualLangB)} 互译"
+        }
+        tvBiHint.setTextColor(Ui.color(this, if (modelWarn != null) R.color.status_loading else R.color.text_muted))
+    }
+
+    private fun showBilingualPairDialog() {
+        val langs = LangPolicy.COHERE_LANGS
+        val labels = langs.map { LangPolicy.label(it) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            Ui.pad(this, 20, 16, 20, 8)
+        }
+        val spA = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, R.layout.item_spinner_dropdown, labels)
+            setSelection(langs.indexOf(settings.bilingualLangA).coerceAtLeast(0))
+        }
+        val spB = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, R.layout.item_spinner_dropdown, labels)
+            setSelection(langs.indexOf(settings.bilingualLangB).coerceAtLeast(0))
+        }
+        box.addView(TextView(this).apply {
+            text = "说话人 A 语种"
+            setTextColor(Ui.color(this@MainActivity, R.color.text_muted))
+            Ui.textSize(this, R.dimen.fs_caption)
+        })
+        box.addView(spA)
+        box.addView(TextView(this).apply {
+            text = "说话人 B 语种"
+            setTextColor(Ui.color(this@MainActivity, R.color.text_muted))
+            Ui.textSize(this, R.dimen.fs_caption)
+            setPadding(0, Ui.dp(this@MainActivity, 12f), 0, 0)
+        })
+        box.addView(spB)
+
+        AlertDialog.Builder(this)
+            .setTitle("双向对话语言对")
+            .setView(box)
+            .setPositiveButton("确定") { _, _ ->
+                val a = langs.getOrElse(spA.selectedItemPosition) { settings.bilingualLangA }
+                val b = langs.getOrElse(spB.selectedItemPosition) { settings.bilingualLangB }
+                onBilingualPairUpdated(a, b)
+            }
+            .setNeutralButton("互换 A ⇄ B") { _, _ ->
+                onBilingualPairUpdated(settings.bilingualLangB, settings.bilingualLangA)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun onBilingualPairUpdated(langA: String, langB: String) {
+        settings = settings.copy(bilingualLangA = langA, bilingualLangB = langB).sanitized()
+        if (settings.bilingualMode && BilingualRouter.interactionFor(settings.kind) == BilingualInteraction.DUAL_BUTTON) {
+            val curLang = if (activeSpeakerSide == SpeakerSide.A) settings.bilingualLangA else settings.bilingualLangB
+            if (!BilingualRouter.isSideSupported(settings.kind, curLang)) {
+                val otherSide = if (activeSpeakerSide == SpeakerSide.A) SpeakerSide.B else SpeakerSide.A
+                val otherLang = if (otherSide == SpeakerSide.A) settings.bilingualLangA else settings.bilingualLangB
+                if (BilingualRouter.isSideSupported(settings.kind, otherLang)) {
+                    activeSpeakerSide = otherSide
+                }
+            }
+        }
+        saveSettings()
+        applySettingsToUi()
+        updateModelCard()
+        if (settings.bilingualMode && BilingualRouter.interactionFor(settings.kind) == BilingualInteraction.DUAL_BUTTON) {
+            val newLang = desiredEngineLanguage(settings)
+            pipeline?.switchSpeaker(newLang, activeSpeakerSide)
+            if (isCaptureActive()) {
+                currentDraftText = ""
+                currentDraftWallTime = nowClock()
+                chatAdapter.setDraft(buildDraftItem("", speaking = false))
+            }
+        }
+        syncBilingualPipelineOverride(rebuildCanaryIfNeeded = true)
     }
 
     private fun ensureVadAsset(): String {
@@ -750,8 +1501,9 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         updateModelCard()
         val s = settings
         if (engine.ready) {
+            val loadLang = desiredEngineLanguage(s)
             Thread {
-                val ok = engine.ensure(s.modelId, models.root, s.threads, s.engineLanguage, s.hotwords, assets)
+                val ok = engine.ensure(s.modelId, models.root, s.threads, loadLang, s.hotwords, assets)
                 runOnUiThread {
                     if (ok) {
                         rebuildPipeline()
@@ -767,14 +1519,15 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private fun onPromptChanged() {
         val s = settings
         val list = Hotwords.list(s.prompt)
-        tvPromptSupport.text = "提示词支持：" + when (s.model.promptSupport) {
-            "full" -> "已注入 ${list.size} 个热词（per-stream，无需重载）"
-            "partial" -> "已注入 ${list.size} 个热词（需重建，自动处理）"
-            else -> "该模型不支持本地热词，仅用于 Gemini 上下文"
+        tvPromptSupport.text = when (s.model.promptSupport) {
+            "full" -> "已注入 ${list.size} 个热词（即时生效）"
+            "partial" -> "已注入 ${list.size} 个热词（自动重载生效）"
+            else -> "该模型不支持本地热词，仅用于 Gemini 翻译上下文"
         }
         if (engine.ready && s.model.promptSupport != "none") {
+            val loadLang = desiredEngineLanguage(s)
             Thread {
-                val ok = engine.ensure(s.modelId, models.root, s.threads, s.engineLanguage, s.hotwords, assets)
+                val ok = engine.ensure(s.modelId, models.root, s.threads, loadLang, s.hotwords, assets)
                 if (!ok || s.model.promptSupport == "partial") {
                     runOnUiThread { rebuildPipeline() }
                 }
@@ -782,11 +1535,12 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         }
     }
 
-    // ---------------- 采集 ----------------
+    // ══════════════════════ 音频采集 ══════════════════════
 
     private fun toggleMic() {
         if (mic?.isRunning == true) {
-            stopAllSources()
+            pipeline?.flush()
+            stopAllSources(keepPendingDraft = currentDraftText.isNotBlank())
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -797,58 +1551,118 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     }
 
     private fun startMic() {
-        if (pipeline == null) { toast("模型未就绪"); return }
+        if (pipeline == null) {
+            toast("模型未就绪，请先在工作台加载或下载模型")
+            return
+        }
         stopAllSources()
         CaptureService.start(this, "麦克风实时转写中")
         val m = MicCapture({ pcm -> pipeline?.accept(pcm) }, { err -> runOnUiThread { toast(err) } })
         if (m.start()) {
             mic = m
-            tvSourceState.text = "麦克风采集中…"
+            setSourceStatus("麦克风采集中…")
+            enterRecordingUi()
         } else {
             CaptureService.stop(this)
         }
     }
 
     private fun startSample() {
-        if (pipeline == null) { toast("模型未就绪"); return }
-        stopAllSources()
-        try {
-            val decoded = fileStreamer.decodeAsset("french_demo.wav")
-            streamDecoded(decoded)
-        } catch (t: Throwable) {
-            toast("内置音频加载失败：${t.message}")
+        if (pipeline == null) {
+            toast("模型未就绪，请先在工作台加载或下载模型")
+            return
         }
+        stopAllSources()
+        resetClock()
+        val speed = speeds[spSpeed.selectedItemPosition.coerceIn(0, speeds.size - 1)]
+        val fastBatch = speed <= 0.0
+        pipeline?.reset()
+        pipeline?.suppressPreview = fastBatch
+        fileStreamingActive = true
+        enterRecordingUi()
+        setSourceStatus("加载内置示例…")
+        var displayName = "french_demo.wav"
+        fileStreamer.startStreamingAsset(
+            assetPath = "french_demo.wav",
+            speed = speed,
+            playAudio = !fastBatch && chkPlaySound.isChecked,
+            fastBatch = fastBatch,
+            onMeta = { meta ->
+                displayName = meta.displayName
+                val modeTag = if (fastBatch) "极速" else "${speed.toInt()}x"
+                runOnUiThread {
+                    setSourceStatus("${meta.displayName} · ${String.format(Locale.US, "%.1f", meta.durationSec)}s · $modeTag")
+                }
+            },
+            onChunk = { pcm -> pipeline?.accept(pcm) },
+            onProgress = { },
+            onDone = { err ->
+                pipeline?.flush()
+                pipeline?.suppressPreview = false
+                if (autotest) autotestLog("SOURCE_DONE rssMB=${rssMb()}")
+                runOnUiThread {
+                    fileStreamingActive = false
+                    btnRecord.setRecording(false)
+                    if (err != null) {
+                        setSourceStatus("")
+                        toast("内置音频加载失败：${err.message}")
+                    } else {
+                        setSourceStatus("$displayName · 转写完成")
+                    }
+                    ui.removeCallbacks(draftCleanupRunnable)
+                    ui.postDelayed(draftCleanupRunnable, 2200L)
+                }
+            }
+        )
     }
 
     private fun startFileStreaming(uri: Uri) {
-        if (pipeline == null) { toast("模型未就绪"); return }
+        if (pipeline == null) {
+            toast("模型未就绪")
+            return
+        }
         stopAllSources()
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        tvSourceState.text = "解码中…"
-        Thread {
-            val decoded = runCatching { fileStreamer.decode(uri) }
-            runOnUiThread {
-                if (decoded.isSuccess) streamDecoded(decoded.getOrThrow())
-                else toast("解码失败：${decoded.exceptionOrNull()?.message}")
-            }
-        }.start()
-    }
-
-    private fun streamDecoded(decoded: FileStreamer.Decoded) {
         resetClock()
         val speed = speeds[spSpeed.selectedItemPosition.coerceIn(0, speeds.size - 1)]
-        tvSourceState.text = "${decoded.displayName} · ${String.format(Locale.US, "%.1f", decoded.durationSec)}s · ${decoded.sourceRate}Hz→16k · ${if (speed > 1) "${speed.toInt()}x 基准" else "1x"}"
+        val fastBatch = speed <= 0.0
         pipeline?.reset()
-        fileStreamer.startStreaming(
-            decoded,
-            speed,
-            chkPlaySound.isChecked,
+        pipeline?.suppressPreview = fastBatch
+        fileStreamingActive = true
+        enterRecordingUi()
+        setSourceStatus(if (fastBatch) "极速流式转写中…" else "音频流式解码中…")
+        var displayName = "音频文件"
+        fileStreamer.startStreamingUri(
+            uri = uri,
+            speed = speed,
+            playAudio = !fastBatch && chkPlaySound.isChecked,
+            fastBatch = fastBatch,
+            onMeta = { meta ->
+                displayName = meta.displayName
+                val modeTag = if (fastBatch) "极速" else "${speed.toInt()}x"
+                val durTag = if (meta.durationSec > 0) " · ${String.format(Locale.US, "%.1f", meta.durationSec)}s" else ""
+                runOnUiThread {
+                    setSourceStatus("${meta.displayName}$durTag · $modeTag")
+                }
+            },
             onChunk = { pcm -> pipeline?.accept(pcm) },
             onProgress = { },
-            onDone = {
+            onDone = { err ->
                 pipeline?.flush()
-                if (autotest) autotestLog("SOURCE_DONE rssMB=" + rssMb())
-                runOnUiThread { tvSourceState.text = "${decoded.displayName} · 播放完毕" }
+                pipeline?.suppressPreview = false
+                if (autotest) autotestLog("SOURCE_DONE rssMB=${rssMb()}")
+                runOnUiThread {
+                    fileStreamingActive = false
+                    btnRecord.setRecording(false)
+                    if (err != null) {
+                        setSourceStatus("")
+                        toast("解码失败：${err.message}")
+                    } else {
+                        setSourceStatus("$displayName · 转写完成")
+                    }
+                    ui.removeCallbacks(draftCleanupRunnable)
+                    ui.postDelayed(draftCleanupRunnable, 2200L)
+                }
             }
         )
     }
@@ -858,7 +1672,10 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             toast("系统内录需要 Android 10+")
             return
         }
-        if (pipeline == null) { toast("模型未就绪"); return }
+        if (pipeline == null) {
+            toast("模型未就绪")
+            return
+        }
         val mgr = getSystemService(MediaProjectionManager::class.java)
         startActivityForResult(mgr.createScreenCaptureIntent(), REQ_PROJ)
     }
@@ -867,26 +1684,82 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         stopAllSources()
         val mgr = getSystemService(MediaProjectionManager::class.java)
-        val projection = mgr.getMediaProjection(RESULT_OK, resultData) ?: run { toast("无法获取投屏授权"); return }
+        val projection = mgr.getMediaProjection(RESULT_OK, resultData) ?: run {
+            toast("无法获取投屏授权")
+            return
+        }
         CaptureService.start(this, "系统声音内录中")
         val p = PlaybackCapture(this, { pcm -> pipeline?.accept(pcm) }, { err -> runOnUiThread { toast(err) } })
         if (p.start(projection)) {
             playback = p
-            tvSourceState.text = "系统内录中（只捕获允许被录的 App）"
+            setSourceStatus("系统内录中…")
+            enterRecordingUi()
         } else {
             CaptureService.stop(this)
         }
     }
 
-    private fun stopAllSources() {
+    private fun buildDraftItem(text: String, speaking: Boolean): ChatItem.DraftItem {
+        val s = settings
+        val isDual = s.bilingualMode && BilingualRouter.interactionFor(s.kind) == BilingualInteraction.DUAL_BUTTON
+        val side = if (isDual) activeSpeakerSide else null
+        val lang = when (side) {
+            SpeakerSide.A -> s.bilingualLangA
+            SpeakerSide.B -> s.bilingualLangB
+            null -> null
+        }
+        return ChatItem.DraftItem(
+            text = text,
+            speaking = speaking,
+            wallTime = currentDraftWallTime,
+            speakerSide = side,
+            speakerLang = lang
+        )
+    }
+
+    private fun enterRecordingUi() {
+        ui.removeCallbacks(draftCleanupRunnable)
+        btnRecord.setRecording(true)
+        currentDraftText = ""
+        currentDraftWallTime = nowClock()
+        chatAdapter.setDraft(buildDraftItem("", speaking = false))
+        updateEmptyHint()
+        scrollToLatest()
+    }
+
+    private fun stopAllSources(keepPendingDraft: Boolean = false) {
         mic?.stop(); mic = null
         playback?.stop(); playback = null
+        fileStreamingActive = false
         fileStreamer.stopStreaming()
+        pipeline?.suppressPreview = false
         CaptureService.stop(this)
-        tvSourceState.text = "未开始"
-        pbLevel.progress = 0
-        dotVad.setBackgroundResource(R.drawable.bg_dot)
-        lastSpeaking = null  // 强制下一次 onLevel 重新刷状态
+        setSourceStatus("")
+        btnRecord.setAudioLevel(0f, false)
+        btnRecord.setRecording(false)
+        lastSpeaking = null
+        ui.removeCallbacks(draftCleanupRunnable)
+        if (keepPendingDraft) {
+            ui.postDelayed(draftCleanupRunnable, 2200L)
+        } else {
+            clearLiveDraft()
+        }
+    }
+
+    private fun clearLiveDraft() {
+        currentDraftText = ""
+        chatAdapter.setDraft(null)
+        updateEmptyHint()
+    }
+
+    private fun setSourceStatus(text: String) {
+        if (text.isBlank()) {
+            tvSourceState.visibility = View.GONE
+            tvSourceState.text = ""
+        } else {
+            tvSourceState.visibility = View.VISIBLE
+            tvSourceState.text = text
+        }
     }
 
     private fun stopPipeline() {
@@ -896,147 +1769,140 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         vad = null
     }
 
-    // ---------------- 引擎回调 ----------------
+    // ══════════════════════ 引擎回调（实时草稿与定稿流） ══════════════════════
 
     override fun onDraft(text: String, ms: Long, audioSec: Double) {
         runOnUiThread {
-            etDraft.setText(text)
-            tvInfer.text = "推理 ${ms} ms"
-            tvRtf.text = "RTF " + Fmt.rtf(ms, audioSec)
+            if (!isCaptureActive()) return@runOnUiThread
+            currentDraftText = text
+            if (currentDraftWallTime.isEmpty()) currentDraftWallTime = nowClock()
+            chatAdapter.setDraft(buildDraftItem(text, speaking = true))
+            updateEmptyHint()
+            scrollToLatest()
+            lastInferText = "推理 ${ms}ms"
+            lastRtfText = "RTF ${Fmt.rtf(ms, audioSec)}"
+            updateTelemetryFooter()
         }
     }
 
     override fun onFinal(text: String, startSec: Double, endSec: Double, ms: Long) {
+        onFinalDetailed(text, startSec, endSec, ms, "", null)
+    }
+
+    override fun onFinalDetailed(
+        text: String,
+        startSec: Double,
+        endSec: Double,
+        ms: Long,
+        detectedLang: String,
+        capturedSide: SpeakerSide?
+    ) {
         if (autotest) {
             autotestLog(
-                "FINAL seg=" + String.format(Locale.US, "%.2f", startSec) + "-" + String.format(Locale.US, "%.2f", endSec) +
-                    " sec=" + String.format(Locale.US, "%.2f", endSec - startSec) + " ms=" + ms +
-                    " rtf=" + String.format(Locale.US, "%.3f", ms / 1000.0 / (endSec - startSec).coerceAtLeast(0.001)) +
-                    " rssMB=" + rssMb() + " text=" + text
+                "FINAL seg=${String.format(Locale.US, "%.2f", startSec)}-${String.format(Locale.US, "%.2f", endSec)}" +
+                    " sec=${String.format(Locale.US, "%.2f", endSec - startSec)} ms=$ms" +
+                    " rtf=${String.format(Locale.US, "%.3f", ms / 1000.0 / (endSec - startSec).coerceAtLeast(0.001))}" +
+                    " rssMB=${rssMb()} text=$text"
             )
         }
         runOnUiThread {
-            etDraft.setText("")
             val spec = engine.spec ?: settings.model
+            val s = settings
+            val route: RouteDecision? = if (s.bilingualMode) {
+                val manual = if (BilingualRouter.interactionFor(s.kind) == BilingualInteraction.DUAL_BUTTON) {
+                    // 使用音频提交时快照的 capturedSide，彻底杜绝切换 A↔B 时的异步串台；
+                    // 若模型不支持该侧语种（如 Canary 的 zh），回退由文字体系自动兜底判别。
+                    val candidateSide = capturedSide ?: activeSpeakerSide
+                    val candidateLang = if (candidateSide == SpeakerSide.A) s.bilingualLangA else s.bilingualLangB
+                    if (BilingualRouter.isSideSupported(s.kind, candidateLang)) candidateSide else null
+                } else null
+                BilingualRouter.route(
+                    text = text,
+                    config = s.bilingualConfig,
+                    translateEngine = s.translateEngine,
+                    asrLang = detectedLang,
+                    manualSide = manual
+                )
+            } else null
+
+            val idNum = ++seq
+            val wall = currentDraftWallTime.ifBlank { nowClock() }
+            val normLang = route?.detectedLang?.takeIf { it.isNotBlank() }
+                ?: detectedLang.takeIf { it.isNotBlank() }
+                ?: LangPolicy.badge(s.kind, s.languageLock, s.language).takeIf { it != "auto" }
+                ?: ""
+            val cleanText = TextNormalize.normalize(text, language = normLang, kind = spec.kind)
             val line = FinalLine(
-                id = "f${++seq}",
+                id = "f$idNum",
                 startSec = startSec,
                 endSec = endSec,
-                text = text,
+                text = cleanText.ifBlank { text },
                 model = spec.short,
-                // 语言徽章统一由 LangPolicy 决定：Cohere 恒锁、Whisper 看开关、Canary 四语、Qwen 恒 auto
-                language = LangPolicy.badge(settings.kind, settings.languageLock, settings.language),
-                inferMs = ms
+                language = if (route != null) "${route.detectedLang} → ${route.targetLang}" else LangPolicy.badge(s.kind, s.languageLock, s.language),
+                inferMs = ms,
+                targetLang = route?.targetLang ?: "",
+                speakerSide = route?.side?.name ?: ""
             )
-            finals.add(line)
-            renderFinal(line)
-            tvInfer.text = "推理 ${ms} ms"
-            tvRtf.text = "RTF " + Fmt.rtf(ms, endSec - startSec)
+
+            val shouldTranslate = s.autoTranslate || s.bilingualMode
+            val warning = if (route != null && !route.translationSupported) {
+                route.warning ?: BilingualRouter.OPUS_WARNING
+            } else null
+
+            val finalItem = ChatItem.FinalItem(
+                idNum = idNum,
+                line = line,
+                wallTime = wall,
+                route = route,
+                translating = warning == null && shouldTranslate,
+                warning = warning,
+                suggestedEngine = if (warning != null) route?.suggestedEngine else null
+            )
+
+            chatAdapter.addFinal(finalItem)
+
+            // 连续录音中自动准备下一句草稿气泡；已停止则移除草稿气泡
+            currentDraftText = ""
+            if (isCaptureActive()) {
+                currentDraftWallTime = nowClock()
+                chatAdapter.setDraft(buildDraftItem("", speaking = false))
+            } else {
+                currentDraftWallTime = ""
+                chatAdapter.setDraft(null)
+            }
+
+            updateEmptyHint()
+            scrollToLatest()
+
+            lastInferText = "推理 ${ms}ms"
+            lastRtfText = "RTF ${Fmt.rtf(ms, endSec - startSec)}"
+            updateTelemetryFooter()
+
+            if (warning == null && shouldTranslate) {
+                translateItem(line, route?.detectedLang, route?.targetLang)
+            }
         }
     }
 
     override fun onLevel(level: Float, speaking: Boolean) {
         runOnUiThread {
-            pbLevel.progress = (level.coerceIn(0f, 1f) * 100).toInt()
-            // 状态没翻转就不碰背景资源：原来每帧都 setBackgroundResource，白白让整条 UI 重绘
+            btnRecord.setAudioLevel(level, speaking)
             if (lastSpeaking != speaking) {
                 lastSpeaking = speaking
-                tvVad.text = if (speaking) "说话中" else "静音"
-                tvVad.setTextColor(ContextCompat.getColor(this, if (speaking) R.color.ok else R.color.text_dim))
-                dotVad.setBackgroundResource(if (speaking) R.drawable.bg_dot_on else R.drawable.bg_dot)
+                if (isCaptureActive()) {
+                    if (currentDraftWallTime.isEmpty()) currentDraftWallTime = nowClock()
+                    chatAdapter.setDraft(buildDraftItem(currentDraftText, speaking = speaking))
+                }
             }
         }
     }
 
     override fun onInfo(msg: String) {
-        runOnUiThread { if (msg.isNotBlank()) tvSourceState.text = msg }
+        // 推理完成日志只记日志，不污染极简界面
+        if (msg.isNotBlank()) android.util.Log.d("ASR", "info: $msg")
     }
 
-    // ---------------- 结果渲染 / 导出 ----------------
-
-    private fun renderFinal(line: FinalLine) {
-        // 条目：次级底 + 左侧主色细轨，和卡片分开；时间/元信息在上，正文居中，译文单独成块
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_final)
-            Ui.pad(this, 14, 12, 14, 12)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Ui.dim(this@MainActivity, R.dimen.space_2)
-            }
-        }
-        val headRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-        val head = TextView(this).apply {
-            text = "${Fmt.clock(line.startSec)}–${Fmt.clock(line.endSec)}"
-            setTextColor(Ui.color(this@MainActivity, R.color.text_soft))
-            Ui.textSize(this, R.dimen.fs_label)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val tag = TextView(this).apply {
-            text = "${line.model} · ${line.language}"
-            setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-            Ui.textSize(this, R.dimen.fs_caption)
-        }
-        headRow.addView(head)
-        headRow.addView(tag)
-        val body = TextView(this).apply {
-            text = line.text
-            setTextColor(Ui.color(this@MainActivity, R.color.text))
-            Ui.textSize(this, R.dimen.fs_body)
-            setLineSpacing(Ui.dp(this@MainActivity, 4f).toFloat(), 1f)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_2), 0, 0)
-        }
-        val meta = TextView(this).apply {
-            text = "句长 ${String.format(Locale.US, "%.1f", line.endSec - line.startSec)}s · ${line.inferMs} ms · RTF ${Fmt.rtf(line.inferMs, line.endSec - line.startSec)}"
-            setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_1), 0, 0)
-        }
-        // 译文块：独立底色 + 「译」标记，不再靠蓝色字与原文区分
-        val txWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setBackgroundResource(R.drawable.bg_card_soft)
-            Ui.pad(this, 12, 10, 12, 10)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Ui.dim(this@MainActivity, R.dimen.space_2)
-            }
-        }
-        val txLabel = TextView(this).apply {
-            text = "译文"
-            setTextColor(Ui.color(this@MainActivity, R.color.accent))
-            Ui.textSize(this, R.dimen.fs_micro)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            letterSpacing = 0.08f
-        }
-        val tx = TextView(this).apply {
-            setTextColor(Ui.color(this@MainActivity, R.color.text))
-            Ui.textSize(this, R.dimen.fs_body_s)
-            setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_1), 0, 0)
-            setLineSpacing(Ui.dp(this@MainActivity, 3f).toFloat(), 1f)
-        }
-        txWrap.addView(txLabel)
-        txWrap.addView(tx)
-        val retry = Button(this).apply {
-            visibility = View.GONE
-            text = "重试翻译"
-            setTextColor(Ui.color(this@MainActivity, R.color.accent))
-            Ui.textSize(this, R.dimen.fs_caption)
-            setBackgroundResource(R.drawable.bg_btn_ghost)
-            minHeight = Ui.dim(this@MainActivity, R.dimen.btn_h_sm)
-            minWidth = 0
-            Ui.pad(this, 8, 0, 8, 0)
-        }
-        card.addView(headRow); card.addView(body); card.addView(meta); card.addView(txWrap); card.addView(retry)
-        showEmptyFinals(false)
-        listFinals.addView(card, 0)
-        tx.tag = line.id
-        retry.setOnClickListener { translate(line, tx, retry) }
-        if (settings.autoTranslate) translate(line, tx, retry)
-    }
+    // ══════════════════════ 翻译任务与气泡交互 ══════════════════════
 
     private fun mtReady(e: OrtMt.Engine): Boolean = ortMt.ready && mtEngine == e
 
@@ -1054,61 +1920,74 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         return ok
     }
 
-    /** 译文块显隐：连外层容器一起控制，空译文不占版面 */
-    private fun showTx(tx: TextView, show: Boolean) {
-        val wrap = tx.parent as? View
-        wrap?.visibility = if (show) View.VISIBLE else View.GONE
-        tx.visibility = if (show) View.VISIBLE else View.GONE
-    }
+    private fun translateItem(
+        line: FinalLine,
+        srcLangOverride: String? = null,
+        tgtLangOverride: String? = null
+    ) {
+        chatAdapter.updateFinal(line.id) {
+            it.copy(translating = true, error = null, warning = null, suggestedEngine = null)
+        }
+        val history = chatAdapter.finalLines()
+            .filter { it.id != line.id }
+            .takeLast(settings.contextSentences)
+            .map { it.text }
+        val effectiveSrc = srcLangOverride?.takeIf { it.isNotBlank() } ?: settings.language
+        val effectiveTgt = tgtLangOverride?.takeIf { it.isNotBlank() } ?: settings.targetLang
 
-    private fun translate(line: FinalLine, tx: TextView, retry: Button) {
-        showTx(tx, true)
-        tx.text = "翻译中…"
-        tx.setTextColor(Ui.color(this, R.color.text_dim))
-        retry.visibility = View.GONE
-        val history = finals.filter { it.id != line.id }.takeLast(settings.contextSentences).map { it.text }
-        // LAZY 起跑：先把 Job 记进 translateJobs，再 start()，避免协程秒完时 remove 早于 add
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val engineId = FreeTranslateParse.normalize(settings.translateEngine)
             val r = if (FreeTranslateParse.isLocal(engineId)) {
                 val mt = OrtMt.Engine.of(if (engineId == FreeTranslateParse.LOCAL_OPUS) "opus" else "nllb")
                 withContext(Dispatchers.IO) {
                     if (!mtReady(mt)) ensureMt(mt)
-                    val res = ortMt.translate(line.text)
-                    com.yg.frenchasr.cloud.GeminiClient.Result(
+                    val res = ortMt.translate(line.text, srcLang = effectiveSrc, tgtLang = effectiveTgt)
+                    GeminiClient.Result(
                         ok = res.ok,
                         correctedSource = res.intermediate ?: "",
                         translation = res.translation,
                         error = res.error ?: "",
                         ms = res.ms,
                         model = res.engine,
-                        target = settings.targetLang,
-                        status = 0,
+                        target = effectiveTgt,
+                        status = 0
                     )
                 }
             } else if (FreeTranslateParse.needsKey(engineId)) {
-                gemini.translate(line.text, settings, history)
+                val geminiSource = if (settings.bilingualMode || !srcLangOverride.isNullOrBlank()) effectiveSrc else null
+                gemini.translate(
+                    line.text,
+                    settings,
+                    history,
+                    targetLangOverride = effectiveTgt,
+                    sourceLangOverride = geminiSource
+                )
             } else {
-                freeTranslate.translate(line.text, settings)
+                freeTranslate.translate(line.text, settings, sourceLangOverride = effectiveSrc, targetLangOverride = effectiveTgt)
             }
-            // 协程已被取消（clearFinals / onDestroy）或该条目已被清掉：不许再写回 UI
+
             if (!isActive) return@launch
-            val idx = finals.indexOfFirst { it.id == line.id }
-            if (idx < 0) return@launch
+            if (chatAdapter.indexOfFinal(line.id) < 0) return@launch
+
             if (r.ok) {
-                tx.setTextColor(Ui.color(this@MainActivity, R.color.text))
-                tx.text = r.translation
-                if (r.correctedSource.isNotBlank() && r.correctedSource.trim() != line.text.trim()) {
-                    tx.text = "${r.translation}\n· 纠错：${r.correctedSource}"
+                chatAdapter.updateFinal(line.id) { item ->
+                    item.copy(
+                        line = item.line.copy(translation = r.translation, correctedSource = r.correctedSource),
+                        translating = false,
+                        error = null
+                    )
                 }
-                finals[idx] = finals[idx].copy(translation = r.translation, correctedSource = r.correctedSource)
                 tvGeminiState.text = "上次翻译 ${r.ms} ms · ${r.model} → ${r.target}"
-                if (autotest) autotestLog("TRANSLATION ${engineId} ms=${r.ms} src=${line.text.take(40)} mid=${r.correctedSource.take(70)} text=${r.translation.take(80)}")
+                if (autotest) {
+                    autotestLog(
+                        "TRANSLATION $engineId ms=${r.ms} src=${line.text.take(40)} mid=${r.correctedSource.take(70)} text=${r.translation.take(80)}"
+                    )
+                }
             } else {
-                tx.setTextColor(Ui.color(this@MainActivity, R.color.err))
-                tx.text = "翻译失败：${r.error}"
-                retry.visibility = View.VISIBLE
-                if (autotest) autotestLog("TRANSLATION ${engineId} FAILED ${r.error.take(120)}")
+                chatAdapter.updateFinal(line.id) { item ->
+                    item.copy(translating = false, error = r.error)
+                }
+                if (autotest) autotestLog("TRANSLATION $engineId FAILED ${r.error.take(120)}")
             }
         }
         translateJobs.add(job)
@@ -1116,39 +1995,76 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         job.start()
     }
 
-    private fun clearFinals() {
-        // 先砍在途翻译，再清列表：否则慢请求回来会把译文塞进已经清空的界面
-        cancelTranslations()
-        finals.clear()
-        listFinals.removeAllViews()
-        showEmptyFinals(true)
-        etDraft.setText("")
+    private fun showBubbleMenu(item: ChatItem.FinalItem) {
+        val hasTx = item.line.translation.isNotBlank()
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        actions.add("复制原文" to { copyText(item.line.text, "已复制原文") })
+        if (hasTx) {
+            actions.add("复制译文" to { copyText(item.line.translation, "已复制译文") })
+            actions.add("复制双语" to { copyText("${item.line.text}\n${item.line.translation}", "已复制双语") })
+        }
+        actions.add("删除该条" to {
+            chatAdapter.removeFinal(item.line.id)
+            updateEmptyHint()
+        })
+
+        AlertDialog.Builder(this)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                actions[which].second()
+            }
+            .show()
     }
 
-    /** 统一取消所有翻译协程（clearFinals / onDestroy 都走这里） */
+    private fun copyText(text: String, toastMsg: String) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText("plume", text))
+        toast(toastMsg)
+    }
+
+    private fun confirmClearFinals() {
+        if (chatAdapter.isEmpty()) {
+            toast("当前没有记录")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("清空所有记录？")
+            .setMessage("将清空主界面中的所有转写与译文气泡，无法撤销。")
+            .setPositiveButton("清空") { _, _ ->
+                clearFinals()
+                drawerLayout.closeDrawer(GravityCompat.END)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun clearFinals() {
+        cancelTranslations()
+        chatAdapter.clearAll()
+        currentDraftText = ""
+        currentDraftWallTime = ""
+        updateEmptyHint()
+    }
+
     private fun cancelTranslations() {
         for (job in translateJobs) job.cancel()
         translateJobs.clear()
     }
 
-    private fun copyAll() {
-        val text = SrtExport.toTxt(finals, true)
-        val cm = getSystemService(android.content.ClipboardManager::class.java)
-        cm.setPrimaryClip(android.content.ClipData.newPlainText("transcript", text))
-        toast("已复制 ${finals.size} 条定稿")
-    }
-
     private fun export(srt: Boolean) {
-        if (finals.isEmpty()) { toast("还没有定稿"); return }
+        val lines = chatAdapter.finalLines()
+        if (lines.isEmpty()) {
+            toast("还没有定稿记录")
+            return
+        }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val body = if (srt) SrtExport.toSrt(finals, true) else SrtExport.toTxt(finals, true, "法语转写 · ${settings.model.short} · ${stamp}")
-        val name = "french-asr-$stamp.${if (srt) "srt" else "txt"}"
+        val body = if (srt) SrtExport.toSrt(lines, true) else SrtExport.toTxt(lines, true, "语笔转写 · ${settings.model.short} · $stamp")
+        val name = "plume-$stamp.${if (srt) "srt" else "txt"}"
         val f = File(getExternalFilesDir("exports") ?: cacheDir, name)
         f.parentFile?.mkdirs()
         f.writeText(body)
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
         val share = Intent(Intent.ACTION_SEND).apply {
-            type = if (srt) "text/plain" else "text/plain"
+            type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1156,98 +2072,96 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         startActivity(Intent.createChooser(share, "导出 $name"))
     }
 
-    // ---------------- Gemini ----------------
+    // ══════════════════════ 连接测试 ══════════════════════
 
     private fun testGemini() {
         prefs.geminiKey = etKey.text.toString()
         settings = settings.copy(proxyUrl = etProxy.text.toString().trim())
         saveSettings()
-        tvGeminiState.text = "测试中…"
+        setTestPill(Ui.Tone.ACCENT, "测试中…")
+        tvGeminiState.text = "正在测试连接…"
         lifecycleScope.launch {
             val engineId = FreeTranslateParse.normalize(settings.translateEngine)
             if (FreeTranslateParse.needsKey(engineId)) {
                 val p = gemini.testConnection(settings)
-                tvGeminiState.text = "${p.message} · ${p.ms} ms · 代理：${p.proxy} · Key：${prefs.maskedKey()}"
-                tvGeminiState.setTextColor(ContextCompat.getColor(this@MainActivity, if (p.reachable) R.color.ok else R.color.err))
+                setTestPill(if (p.reachable) Ui.Tone.OK else Ui.Tone.ERR, if (p.reachable) "正常 · 测试" else "异常 · 重试")
+                tvGeminiState.text = "${p.message} · ${p.ms} ms · 代理：${p.proxy}"
+                tvGeminiState.setTextColor(Ui.color(this@MainActivity, if (p.reachable) R.color.status_ready else R.color.status_warning))
             } else {
                 val p = freeTranslate.probe(settings)
-                tvGeminiState.text = "${FreeTranslateParse.label(engineId)}：${p.message} · ${p.ms} ms · 代理：${p.proxy}"
-                tvGeminiState.setTextColor(ContextCompat.getColor(this@MainActivity, if (p.ok) R.color.ok else R.color.err))
+                setTestPill(if (p.ok) Ui.Tone.OK else Ui.Tone.ERR, if (p.ok) "正常 · 测试" else "异常 · 重试")
+                tvGeminiState.text = "${FreeTranslateParse.label(engineId)}：${p.message} · ${p.ms} ms"
+                tvGeminiState.setTextColor(Ui.color(this@MainActivity, if (p.ok) R.color.status_ready else R.color.status_warning))
             }
         }
     }
 
-    // ---------------- 状态 ----------------
+    // ══════════════════════ 设置回填 UI ══════════════════════
 
     private fun applySettingsToUi() {
         val s = settings
-        // 回填期间屏蔽「用户操作」语义：不弹云端翻译隐私确认、不重复存盘
         syncingUi = true
         try {
-            applySettingsToUiInner(s)
+            swRolling.isChecked = s.rollingPreview
+            sbPreview.progress = ((s.previewIntervalMs - 200) / 100).coerceIn(0, 13)
+            tvPreviewVal.text = "${s.previewIntervalMs} ms"
+            sbVadThr.progress = ((s.vadThreshold - 0.1f) * 100).toInt().coerceIn(0, 80)
+            tvVadThrVal.text = String.format(Locale.US, "%.2f", s.vadThreshold)
+            sbVadSil.progress = ((s.vadMinSilence - 0.2f) * 100).toInt().coerceIn(0, 130)
+            tvVadSilVal.text = String.format(Locale.US, "%.2f s", s.vadMinSilence)
+            sbVadMax.progress = ((s.vadMaxSpeech - 5f) * 10).toInt().coerceIn(0, 200)
+            tvVadMaxVal.text = "${s.vadMaxSpeech.toInt()} s"
+
+            swLangLock.isChecked = s.languageLock
+            swLangLock.isEnabled = s.model.lockedLanguages
+            val d: LangDecision = s.langDecision
+            val showLangNote = !d.lockSupported || (s.languageLock && d.language.isNotBlank() && d.language != s.language)
+            tvLangNote.text = d.note
+            tvLangNote.visibility = if (showLangNote) View.VISIBLE else View.GONE
+            etPrompt.setText(s.prompt)
+
+            swAutoTranslate.isChecked = s.autoTranslate
+            swOverviewTranslate.isChecked = s.autoTranslate
+            spEngine.setSelection(engineIds.indexOf(FreeTranslateParse.normalize(s.translateEngine)).coerceAtLeast(0), false)
+            spTarget.setSelection(targetCodes.indexOf(s.targetLang).coerceAtLeast(0), false)
+            spGeminiModel.setSelection(Gemini.MODELS.indexOf(s.geminiModel).coerceAtLeast(0), false)
+            sbCtx.progress = s.contextSentences.coerceIn(0, 10)
+            tvCtxVal.text = "${s.contextSentences} 句"
+            etProxy.setText(s.proxyUrl)
+            etKey.setText(prefs.geminiKey)
+            etKey.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+
+            updateInputSourceUi()
+            updateTranslateVisibility()
+            updateTranslateStatusUi()
+            buildLangChips()
+            buildThreadChips()
+            updateBilingualUi(s)
+            updateOverviewSummaries()
         } finally {
             syncingUi = false
         }
     }
 
-    private fun applySettingsToUiInner(s: AsrSettings) {
-        swRolling.isChecked = s.rollingPreview
-        sbPreview.progress = ((s.previewIntervalMs - 200) / 100).coerceIn(0, 13)
-        Ui.labelValue(tvPreviewLabel, "草稿间隔", "${s.previewIntervalMs} ms")
-        sbVadThr.progress = ((s.vadThreshold - 0.1f) * 100).toInt().coerceIn(0, 80)
-        Ui.labelValue(tvVadThrLabel, "VAD 阈值", String.format(Locale.US, "%.2f", s.vadThreshold))
-        sbVadSil.progress = ((s.vadMinSilence - 0.2f) * 100).toInt().coerceIn(0, 130)
-        Ui.labelValue(tvVadSilLabel, "静音停顿", String.format(Locale.US, "%.2f s", s.vadMinSilence))
-        sbVadMax.progress = ((s.vadMaxSpeech - 5f) * 10).toInt().coerceIn(0, 200)
-        Ui.labelValue(tvVadMaxLabel, "最大句长", "${s.vadMaxSpeech.toInt()} s")
-        swLangLock.isChecked = s.languageLock
-        spLang.setSelection(LangPolicy.langsFor(s.kind).indexOf(s.language).coerceAtLeast(0), false)
-        val d: LangDecision = s.langDecision
-        tvLangNote.text = d.note
-        swLangLock.isEnabled = s.model.lockedLanguages
-        etPrompt.setText(s.prompt)
-        swAutoTranslate.isChecked = s.autoTranslate
-        spEngine.setSelection(engineIds.indexOf(FreeTranslateParse.normalize(s.translateEngine)).coerceAtLeast(0), false)
-        spTarget.setSelection(targetCodes.indexOf(s.targetLang).coerceAtLeast(0), false)
-        spGeminiModel.setSelection(Gemini.MODELS.indexOf(s.geminiModel).coerceAtLeast(0), false)
-        sbCtx.progress = s.contextSentences.coerceIn(0, 10)
-        Ui.labelValue(tvCtxLabel, "附加上下文句数", "${s.contextSentences}")
-        etProxy.setText(s.proxyUrl)
-        etKey.setText(prefs.geminiKey)
-        etKey.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        val engineNeedsKey = FreeTranslateParse.needsKey(s.translateEngine)
-        etKey.isEnabled = engineNeedsKey
-        spGeminiModel.isEnabled = engineNeedsKey
-        etKey.alpha = if (engineNeedsKey) 1f else 0.4f
-        spGeminiModel.alpha = if (engineNeedsKey) 1f else 0.4f
-        tvGeminiState.text = if (engineNeedsKey)
-            "Key：${prefs.maskedKey()} · 模型 ${s.geminiModel} → ${Gemini.targetName(s.targetLang)}"
-        else
-            FreeTranslateParse.hint(s.translateEngine) + " → " + Gemini.targetName(s.targetLang)
-        tvGeminiState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_dim))
-        buildLangChips()
-        buildThreadChips()
-    }
+    // ══════════════════════ 内存遥测与工具 ══════════════════════
 
-    /** 每 1.5 s 刷一次 RSS：读 /proc 放 IO 线程，主线程只负责 setText */
     private val memTick = object : Runnable {
         override fun run() {
             lifecycleScope.launch {
                 val bytes = withContext(Dispatchers.IO) { readRss() }
-                if (::tvMem.isInitialized) tvMem.text = "RSS " + Fmt.mb(bytes)
+                lastRssText = "RSS ${Fmt.mb(bytes)}"
+                updateTelemetryFooter()
             }
-            ui.postDelayed(this, 1500)
+            ui.postDelayed(this, 1800)
         }
     }
 
     private fun startMemLoop() {
-        ui.postDelayed(memTick, 800)
+        ui.postDelayed(memTick, 900)
     }
 
-    /** 正则提到字段里：原来每次轮询都新建一个 Regex，等于每 1.5 s 编译一次 */
     private val rssSplit = Regex("\\s+")
 
-    /** 只读一行 VmRSS，轻量解析；调用方负责放到 IO 线程 */
     private fun readRss(): Long = runCatching {
         val line = File("/proc/self/status").useLines { lines -> lines.firstOrNull { it.startsWith("VmRSS:") } }
         line?.substringAfter("VmRSS:")
@@ -1261,63 +2175,82 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
     private fun rssMb(): Long = readRss() / (1024 * 1024)
 
-    /** 无界面自检日志：adb 触发 --ez autotest true 后，把加载与定稿结果写到 filesDir/autotest.txt */
     private fun autotestLog(line: String) {
         runCatching {
             File(filesDir, "autotest.txt").appendText(line + "\n")
-            android.util.Log.i("ASR", "AUTOTEST " + line)
+            android.util.Log.i("ASR", "AUTOTEST $line")
         }
     }
 
     private fun resetClock() {
         audioSec = 0.0
-        seq = 0
     }
 
-    // ---------------- 小工具 ----------------
+    private fun nowClock(): String = wallTimeFmt.format(Date())
 
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    private fun updateEmptyHint() {
+        tvEmptyHint.visibility = if (chatAdapter.isEmpty()) View.VISIBLE else View.GONE
+    }
 
-    /** 定稿列表的空态：有记录时隐藏，全清空后显示，避免只有一行「定稿记录」标题 */
-    private fun showEmptyFinals(show: Boolean) {
-        val existing = listFinals.findViewWithTag<View>("finals-empty")
-        if (show) {
-            if (existing != null) return
-            listFinals.addView(TextView(this).apply {
-                tag = "finals-empty"
-                text = "还没有定稿。说话或载入音频后，按「定稿当前句」或等 VAD 自动成句。"
-                setTextColor(Ui.color(this@MainActivity, R.color.text_dim))
-                Ui.textSize(this, R.dimen.fs_caption)
-                setPadding(0, Ui.dim(this@MainActivity, R.dimen.space_1), 0, 0)
-                setLineSpacing(Ui.dp(this@MainActivity, 3f).toFloat(), 1f)
-            })
-        } else {
-            existing?.let { listFinals.removeView(it) }
+    private fun scrollToLatest() {
+        val count = chatAdapter.itemCount
+        if (count > 0) {
+            rvChat.post { rvChat.smoothScrollToPosition(count - 1) }
         }
     }
 
-    /** 下拉里用短名，避免「本地 NLLB-600M（离线，直译）」被截成「…（离..」 */
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
     private fun engineShortLabel(id: String): String = when (id) {
-        FreeTranslateParse.LOCAL_NLLB -> "本地 NLLB-600M"
-        FreeTranslateParse.LOCAL_OPUS -> "本地 OPUS-MT"
-        FreeTranslateParse.GEMINI -> "Gemini 云端"
-        FreeTranslateParse.GOOGLE -> "Google 免费"
-        FreeTranslateParse.MYMEMORY -> "MyMemory 免费"
+        FreeTranslateParse.LOCAL_NLLB -> "本地 NLLB"
+        FreeTranslateParse.LOCAL_OPUS -> "本地 OPUS"
+        FreeTranslateParse.GEMINI -> "Gemini"
+        FreeTranslateParse.GOOGLE -> "Google"
+        FreeTranslateParse.MYMEMORY -> "MyMemory"
         else -> FreeTranslateParse.label(id)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (::swipeDetector.isInitialized && !drawerLayout.isDrawerOpen(GravityCompat.END)) {
+            swipeDetector.onTouchEvent(ev)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun showLanguagePickerDialog() {
+        val langs = LangPolicy.langsFor(settings.kind)
+        if (langs.isEmpty()) return
+        val labels = langs.map { LangPolicy.label(it) }.toTypedArray()
+        val checked = langs.indexOf(settings.language).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("选择输出语言")
+            .setSingleChoiceItems(labels, checked) { dlg, which ->
+                val code = langs.getOrNull(which) ?: return@setSingleChoiceItems
+                dlg.dismiss()
+                if (code != settings.language || !settings.languageLock) {
+                    settings = settings.copy(language = code, languageLock = true).sanitized()
+                    saveSettings()
+                    applySettingsToUi()
+                    onLanguageChanged()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     override fun onDestroy() {
         cancelTranslations()
+        onboarding?.dismiss()
+        if (::inlineModels.isInitialized) inlineModels.cancelAll()
         stopAllSources()
         stopPipeline()
         if (::ortMt.isInitialized) ortMt.close()
         engine.release()
-        // 停掉内存轮询与所有排队中的 UI 回包，Activity 都销毁了不该再有消息跑进来
         ui.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
-    // ---------------- 旧式结果回调（规避 activity 1.9 + fragment 1.1 组合下 registry requestCode 越界的崩溃） ----------------
+    // ══════════════════════ 权限与结果回调（规避 activity 1.9 + fragment 1.1 越界） ══════════════════════
 
     private fun pickAudioFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -1350,11 +2283,22 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         open fun onStopTrackingChange() {}
     }
 
-    abstract class SimpleItemSelected : android.widget.AdapterView.OnItemSelectedListener {
-        override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-        override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+    abstract class SimpleItemSelected : AdapterView.OnItemSelectedListener {
+        override fun onNothingSelected(parent: AdapterView<*>?) {}
+        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
             onSelected(position)
         }
         abstract fun onSelected(position: Int)
+    }
+
+    companion object {
+        private const val DRAWER_OVERVIEW = 0
+        private const val DRAWER_MODELS = 1
+        private const val DRAWER_PARAMS = 2
+
+        private const val REQ_MIC = 2001
+        private const val REQ_NOTIFY = 2002
+        private const val REQ_FILE = 2010
+        private const val REQ_PROJ = 2011
     }
 }

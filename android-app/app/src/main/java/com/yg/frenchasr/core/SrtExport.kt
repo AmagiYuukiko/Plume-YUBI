@@ -12,7 +12,11 @@ data class FinalLine(
     val correctedSource: String = "",
     val model: String = "",
     val language: String = "",
-    val inferMs: Long = 0
+    val inferMs: Long = 0,
+    /** 双语对话：这条译文的语种（空 = 单语模式） */
+    val targetLang: String = "",
+    /** 双语对话：说话人一侧，`"A"` / `"B"`（空 = 单语模式） */
+    val speakerSide: String = ""
 )
 
 object SrtExport {

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bubbleRowRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:clipChildren="false"
+    android:clipToPadding="false"
+    android:orientation="vertical"
+    android:paddingBottom="@dimen/bubble_gap">
+
+    <TextView
+        android:id="@+id/tvTime"
+        style="@style/BubbleTimestamp"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="21:26" />
+
+    <LinearLayout
+        android:id="@+id/bubbleCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_bubble_final"
+        android:clickable="true"
+        android:focusable="true"
+        android:longClickable="true"
+        android:minWidth="@dimen/bubble_min_w"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/bubble_pad"
+        android:paddingTop="@dimen/bubble_pad_v"
+        android:paddingEnd="@dimen/bubble_pad"
+        android:paddingBottom="@dimen/bubble_pad_v">
+
+        <TextView
+            android:id="@+id/tvSource"
+            style="@style/BubbleSourceText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/text_primary" />
+
+        <LinearLayout
+            android:id="@+id/boxTranslation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <View
+                style="@style/PlumeHairline"
+                android:layout_marginTop="@dimen/bubble_divider_v"
+                android:layout_marginBottom="@dimen/bubble_divider_v" />
+
+            <TextView
+                android:id="@+id/tvTranslation"
+                style="@style/BubbleTranslationText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+
+            <TextView
+                android:id="@+id/btnRetryTx"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/bg_pill_muted_clickable"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:paddingStart="10dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="5dp"
+                android:text="重试翻译"
+                android:textColor="@color/text_primary"
+                android:textSize="@dimen/fs_caption"
+                android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

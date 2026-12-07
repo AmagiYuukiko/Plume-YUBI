@@ -35,6 +35,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean(KEY_CLOUD_CONSENT, false)
         set(value) = sp.edit().putBoolean(KEY_CLOUD_CONSENT, value).apply()
 
+    /** 首次启动三步引导是否已完成或跳过（默认 false） */
+    var onboardingCompleted: Boolean
+        get() = sp.getBoolean(KEY_ONBOARDING_DONE, false)
+        set(value) = sp.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
+
     fun hasKey(): Boolean = geminiKey.isNotBlank()
 
     fun maskedKey(): String {
@@ -49,5 +54,6 @@ class Prefs(ctx: Context) {
         private const val KEY_GEMINI = "gemini_api_key"
         private const val KEY_GEMINI_SAVE = "gemini_key_saved"
         private const val KEY_CLOUD_CONSENT = "cloud_translate_consented"
+        private const val KEY_ONBOARDING_DONE = "onboarding_completed"
     }
 }

@@ -1,0 +1,358 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/drawerOverviewRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:orientation="vertical">
+
+    <!-- 顶栏：工作台 + 状态胶囊 + 关闭按钮 -->
+    <LinearLayout
+        android:id="@+id/drawerOverviewHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="@dimen/drawer_header_h"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/drawer_pad_h"
+        android:paddingTop="@dimen/space_3"
+        android:paddingEnd="@dimen/drawer_pad_h"
+        android:paddingBottom="@dimen/space_2">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/workbench_title"
+            android:textColor="@color/text_primary"
+            android:textSize="@dimen/fs_drawer_title"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/pillDrawerStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/space_2_5"
+            android:background="@drawable/bg_pill_muted"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="4dp">
+
+            <View
+                android:id="@+id/dotDrawerStatus"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:background="@drawable/bg_dot_muted" />
+
+            <TextView
+                android:id="@+id/tvDrawerStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="未加载"
+                android:textColor="@color/text_muted"
+                android:textSize="@dimen/fs_caption" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <ImageButton
+            android:id="@+id/btnCloseDrawer"
+            android:layout_width="@dimen/drawer_close_size"
+            android:layout_height="@dimen/drawer_close_size"
+            android:background="@drawable/bg_circle_muted"
+            android:contentDescription="@string/cd_close_workbench"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_close" />
+    </LinearLayout>
+
+    <!-- 中间分组白底卡片 -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:orientation="vertical"
+            android:paddingStart="@dimen/drawer_pad_h"
+            android:paddingTop="@dimen/space_2"
+            android:paddingEnd="@dimen/drawer_pad_h"
+            android:paddingBottom="@dimen/space_4">
+
+            <!-- 卡片 1：模型与输入 + 翻译（发丝线分隔，严格对齐图 3） -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_surface"
+                android:elevation="@dimen/elevation_card"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/rowOverviewModels"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="@dimen/card_pad"
+                    android:paddingTop="@dimen/card_pad_compact"
+                    android:paddingEnd="@dimen/card_pad_compact"
+                    android:paddingBottom="@dimen/card_pad_compact">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/PlumeCardTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="模型与输入" />
+
+                        <TextView
+                            android:id="@+id/tvOverviewModelSub"
+                            style="@style/PlumeCardSub"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="—" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_chevron_right" />
+                </LinearLayout>
+
+                <View
+                    style="@style/PlumeHairline"
+                    android:layout_marginStart="@dimen/card_pad"
+                    android:layout_marginEnd="@dimen/card_pad" />
+
+                <LinearLayout
+                    android:id="@+id/rowOverviewTranslate"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:orientation="vertical"
+                    android:paddingStart="@dimen/card_pad"
+                    android:paddingTop="@dimen/card_pad_compact"
+                    android:paddingEnd="@dimen/card_pad"
+                    android:paddingBottom="@dimen/card_pad_compact">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            style="@style/PlumeCardTitle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="翻译" />
+
+                        <Switch
+                            android:id="@+id/swOverviewTranslate"
+                            style="@style/PlumeSwitch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvOverviewTranslateSub"
+                        style="@style/PlumeCardSub"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="—" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- 卡片 2：切句与参数 -->
+            <LinearLayout
+                android:id="@+id/cardOverviewParams"
+                style="@style/PlumeCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/card_gap"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingEnd="@dimen/card_pad_compact">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/PlumeCardTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="切句与参数" />
+
+                    <TextView
+                        android:id="@+id/tvOverviewParamsSub"
+                        style="@style/PlumeCardSub"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="—" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_chevron_right" />
+            </LinearLayout>
+
+            <!-- 卡片 3：双语双向对话 -->
+            <LinearLayout
+                style="@style/PlumeCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/card_gap">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        style="@style/PlumeCardTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="双语双向对话" />
+
+                    <Switch
+                        android:id="@+id/swBilingual"
+                        style="@style/PlumeSwitch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btnBiPairPill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:background="@drawable/bg_pill_muted_clickable"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingStart="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="6dp"
+                    android:text="中文 ZH ⇄ 法语 FR"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/fs_caption" />
+
+                <TextView
+                    android:id="@+id/tvBiHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:lineSpacingExtra="2dp"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_micro"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- 极浅灰单行遥测（耗时 / RTF / RSS，不污染主界面） -->
+    <TextView
+        android:id="@+id/tvTelemetryFooter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:alpha="0.65"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:maxLines="1"
+        android:paddingStart="@dimen/drawer_pad_h"
+        android:paddingEnd="@dimen/drawer_pad_h"
+        android:paddingBottom="@dimen/space_2"
+        android:text="RSS —"
+        android:textColor="@color/text_muted"
+        android:textSize="10sp" />
+
+    <!-- 底部工具行：导出 TXT · 导出 SRT · 清空 -->
+    <LinearLayout
+        android:id="@+id/drawerBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/drawer_pad_h"
+        android:paddingTop="@dimen/space_1"
+        android:paddingEnd="@dimen/drawer_pad_h"
+        android:paddingBottom="@dimen/space_4">
+
+        <Button
+            android:id="@+id/btnExportTxt"
+            style="@style/PlumeMutedPillBtn"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="导出 TXT"
+            android:textSize="@dimen/fs_label" />
+
+        <Button
+            android:id="@+id/btnExportSrt"
+            style="@style/PlumeMutedPillBtn"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="导出 SRT"
+            android:textSize="@dimen/fs_label" />
+
+        <Button
+            android:id="@+id/btnClearAll"
+            style="@style/PlumeMutedPillBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="6dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="清空"
+            android:textSize="@dimen/fs_label" />
+    </LinearLayout>
+</LinearLayout>

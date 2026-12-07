@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/drawerFlipper"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_canvas">
+
+    <!-- 0: 工作台总览（图 3） -->
+    <include
+        layout="@layout/drawer_overview"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 1: 模型与输入详情（图 4） -->
+    <include
+        layout="@layout/drawer_models"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 2: 翻译与参数详情（图 5） -->
+    <include
+        layout="@layout/drawer_params"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+</ViewFlipper>
