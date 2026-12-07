@@ -24,18 +24,28 @@ data class AsrSettings(
     val translateEngine: String = FreeTranslateParse.GEMINI,
     val geminiModel: String = Gemini.DEFAULT_MODEL,
     val contextSentences: Int = 4,
-    val proxyUrl: String = ""
+    val proxyUrl: String = "",
+    /** 双语双向对话：A 侧 / B 侧各自一种语言，识别后自动互译 */
+    val bilingualMode: Boolean = false,
+    val bilingualLangA: String = "zh",
+    val bilingualLangB: String = "fr"
 ) {
     val model: ModelSpec get() = ModelSpecs.byId(modelId)
     val kind: ModelKind get() = model.kind
     val langDecision: LangDecision get() = LangPolicy.effective(kind, languageLock, language)
     val engineLanguage: String get() = langDecision.language
     val hotwords: String get() = Hotwords.extract(prompt)
+    val bilingualConfig: BilingualConfig
+        get() = BilingualConfig(bilingualMode, bilingualLangA, bilingualLangB)
 
     fun sanitized(): AsrSettings {
         val id = if (ModelSpecs.byIdOrNull(modelId) != null) modelId else ModelSpecs.DEFAULT_ID
         val th = listOf(1, 2, 4, 6, 8).minByOrNull { Math.abs(it - threads) } ?: 4
         val lang = if (language in LangPolicy.COHERE_LANGS) language else "fr"
+        // 双语对：双语种都必须在支持列表内，且不能撞成同一种语言
+        val biA = if (bilingualLangA in LangPolicy.COHERE_LANGS) bilingualLangA else "zh"
+        val rawB = if (bilingualLangB in LangPolicy.COHERE_LANGS) bilingualLangB else "fr"
+        val biB = if (rawB == biA) { if (biA == "fr") "zh" else "fr" } else rawB
         return copy(
             modelId = id,
             threads = th,
@@ -51,7 +61,9 @@ data class AsrSettings(
             translateEngine = FreeTranslateParse.normalize(translateEngine),
             geminiModel = geminiModel.take(60).ifBlank { Gemini.DEFAULT_MODEL },
             contextSentences = contextSentences.coerceIn(0, 10),
-            proxyUrl = proxyUrl.take(200)
+            proxyUrl = proxyUrl.take(200),
+            bilingualLangA = biA,
+            bilingualLangB = biB
         )
     }
 
@@ -64,7 +76,9 @@ data class AsrSettings(
             "languageLock" to languageLock, "language" to language, "prompt" to prompt,
             "autoTranslate" to autoTranslate, "targetLang" to targetLang, "geminiModel" to geminiModel,
             "translateEngine" to translateEngine,
-            "contextSentences" to contextSentences, "proxyUrl" to proxyUrl
+            "contextSentences" to contextSentences, "proxyUrl" to proxyUrl,
+            "bilingualMode" to bilingualMode, "bilingualLangA" to bilingualLangA,
+            "bilingualLangB" to bilingualLangB
         )
     )
 
@@ -94,7 +108,10 @@ data class AsrSettings(
                 translateEngine = s("translateEngine", FreeTranslateParse.GEMINI),
                 geminiModel = s("geminiModel", Gemini.DEFAULT_MODEL),
                 contextSentences = i("contextSentences", 4),
-                proxyUrl = s("proxyUrl", "")
+                proxyUrl = s("proxyUrl", ""),
+                bilingualMode = b("bilingualMode", false),
+                bilingualLangA = s("bilingualLangA", "zh"),
+                bilingualLangB = s("bilingualLangB", "fr")
             ).sanitized()
         }
     }

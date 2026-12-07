@@ -1,0 +1,368 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  首次启动三步引导（Wave 1 / P0-8）· 暖白纸感 + 黑曜石
+  只引用已有令牌：颜色 @color/*、字号/间距 @dimen/*、样式 @style/*、背景 @drawable/*。
+  三个步骤块由 OnboardingDialogController 控制显隐，默认只显示第 1 步。
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/scrollOnboard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="true"
+    android:overScrollMode="never"
+    android:scrollbars="none">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/page_pad_h"
+        android:paddingTop="@dimen/space_5"
+        android:paddingEnd="@dimen/page_pad_h"
+        android:paddingBottom="@dimen/space_5">
+
+        <!-- ───── 顶栏：标题 + 步骤角标 + 跳过 ───── -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvOnboardTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="sans-serif-medium"
+                android:text="欢迎使用语笔"
+                android:textColor="@color/text_primary"
+                android:textSize="@dimen/fs_drawer_sub_title" />
+
+            <TextView
+                android:id="@+id/tvOnboardStep"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_2"
+                android:background="@drawable/bg_pill_muted"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:paddingStart="@dimen/space_2_5"
+                android:paddingTop="@dimen/space_1"
+                android:paddingEnd="@dimen/space_2_5"
+                android:paddingBottom="@dimen/space_1"
+                android:text="1 / 3"
+                android:textColor="@color/text_secondary"
+                android:textSize="@dimen/fs_micro" />
+
+            <Button
+                android:id="@+id/btnOnboardSkip"
+                style="@style/PlumeMutedPillBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/btn_h_sm"
+                android:layout_marginStart="@dimen/space_2"
+                android:text="跳过"
+                android:textColor="@color/text_muted" />
+        </LinearLayout>
+
+        <View
+            style="@style/PlumeHairline"
+            android:layout_marginTop="@dimen/space_3"
+            android:layout_marginBottom="@dimen/space_4" />
+
+        <!-- ───── 第 1 步：选起手模型并下载 ───── -->
+        <LinearLayout
+            android:id="@+id/boxStepDownload"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="先挑一个起手模型。识别全部在手机上完成，音频和文字都不离开这台设备。"
+                android:textColor="@color/text_secondary"
+                android:textSize="@dimen/fs_body_s" />
+
+            <!-- 预设 A：轻量法语 / 欧语（默认选中） -->
+            <LinearLayout
+                android:id="@+id/cardPresetLight"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:background="@drawable/bg_card_model_active"
+                android:clickable="true"
+                android:elevation="@dimen/elevation_card"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/card_pad"
+                android:paddingTop="@dimen/card_pad_compact"
+                android:paddingEnd="@dimen/card_pad"
+                android:paddingBottom="@dimen/card_pad_compact">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/dotPresetLight"
+                        android:layout_width="@dimen/status_dot_size"
+                        android:layout_height="@dimen/status_dot_size"
+                        android:layout_marginEnd="@dimen/space_2"
+                        android:background="@drawable/bg_dot_ready" />
+
+                    <TextView
+                        android:id="@+id/tvPresetLightTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:text="轻量法语 / 欧语"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/fs_card_title" />
+
+                    <TextView
+                        android:id="@+id/tvPresetLightBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:background="@drawable/bg_pill_muted"
+                        android:fontFeatureSettings="tnum"
+                        android:paddingStart="@dimen/space_2"
+                        android:paddingTop="@dimen/space_1"
+                        android:paddingEnd="@dimen/space_2"
+                        android:paddingBottom="@dimen/space_1"
+                        android:text="147 MB · 省内存"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="@dimen/fs_micro" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvPresetLightSubtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_1"
+                    android:lineSpacingExtra="2dp"
+                    android:text="Canary-180M · 体积最小，支持法/英/西/德语锁定"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_caption" />
+            </LinearLayout>
+
+            <!-- 预设 B：中法双语对话 -->
+            <LinearLayout
+                android:id="@+id/cardPresetBilingual"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2_5"
+                android:background="@drawable/bg_card_surface"
+                android:clickable="true"
+                android:elevation="@dimen/elevation_card"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/card_pad"
+                android:paddingTop="@dimen/card_pad_compact"
+                android:paddingEnd="@dimen/card_pad"
+                android:paddingBottom="@dimen/card_pad_compact">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/dotPresetBilingual"
+                        android:layout_width="@dimen/status_dot_size"
+                        android:layout_height="@dimen/status_dot_size"
+                        android:layout_marginEnd="@dimen/space_2"
+                        android:background="@drawable/bg_dot_ready"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvPresetBilingualTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:text="中法双语对话"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/fs_card_title" />
+
+                    <TextView
+                        android:id="@+id/tvPresetBilingualBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:background="@drawable/bg_pill_muted"
+                        android:fontFeatureSettings="tnum"
+                        android:paddingStart="@dimen/space_2"
+                        android:paddingTop="@dimen/space_1"
+                        android:paddingEnd="@dimen/space_2"
+                        android:paddingBottom="@dimen/space_1"
+                        android:text="838 MB · 自动多语"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="@dimen/fs_micro" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvPresetBilingualSubtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_1"
+                    android:lineSpacingExtra="2dp"
+                    android:text="Qwen3-ASR · 自动分辨中/法/英并支持术语热词"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_caption" />
+            </LinearLayout>
+
+            <!-- 行内下载进度（下载/加载时才显示） -->
+            <LinearLayout
+                android:id="@+id/boxOnboardProgress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_4"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <ProgressBar
+                    android:id="@+id/pbOnboardDl"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/meter_h"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressDrawable="@drawable/bg_progress_inline" />
+
+                <TextView
+                    android:id="@+id/tvOnboardDlStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_1"
+                    android:fontFeatureSettings="tnum"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_micro" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnOnboardDownload"
+                style="@style/BtnPrimary"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/btn_h"
+                android:layout_marginTop="@dimen/space_4"
+                android:text="下载并启用" />
+        </LinearLayout>
+
+        <!-- ───── 第 2 步：用内置示例试跑 ───── -->
+        <LinearLayout
+            android:id="@+id/boxStepSample"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <View
+                    android:layout_width="@dimen/status_dot_size"
+                    android:layout_height="@dimen/status_dot_size"
+                    android:background="@drawable/bg_dot_ready" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="起手模型已就绪 · 可离线转写"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/fs_section" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:lineSpacingExtra="2dp"
+                android:text="内置法语示例就在 App 里，不用挑文件、不用联网。跑一遍就能看到实时转写和定稿长什么样。"
+                android:textColor="@color/text_secondary"
+                android:textSize="@dimen/fs_body_s" />
+
+            <Button
+                android:id="@+id/btnOnboardRunSample"
+                style="@style/BtnPrimary"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/btn_h"
+                android:layout_marginTop="@dimen/space_5"
+                android:text="一键试跑内置示例" />
+
+            <Button
+                android:id="@+id/btnOnboardNextSpeak"
+                style="@style/PlumeMutedPillBtn"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/btn_h"
+                android:layout_marginTop="@dimen/space_2"
+                android:text="跳过示例，下一步" />
+        </LinearLayout>
+
+        <!-- ───── 第 3 步：开始说话 ───── -->
+        <LinearLayout
+            android:id="@+id/boxStepSpeak"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:text="就差一步"
+                android:textColor="@color/text_primary"
+                android:textSize="@dimen/fs_section" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:lineSpacingExtra="2dp"
+                android:text="轻按底部麦克风开始实时转写；左滑或点右上角打开工作台切换模型、双语对话与翻译。"
+                android:textColor="@color/text_secondary"
+                android:textSize="@dimen/fs_body_s" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:lineSpacingExtra="2dp"
+                android:text="首个字会有 0.7–1.3 秒延迟，属正常现象；说完停顿一下就会落定稿。"
+                android:textColor="@color/text_muted"
+                android:textSize="@dimen/fs_caption" />
+
+            <Button
+                android:id="@+id/btnOnboardStartSpeak"
+                style="@style/BtnPrimary"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/btn_h"
+                android:layout_marginTop="@dimen/space_5"
+                android:text="开始说话" />
+
+            <Button
+                android:id="@+id/btnOnboardFinish"
+                style="@style/PlumeMutedPillBtn"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/btn_h"
+                android:layout_marginTop="@dimen/space_2"
+                android:text="稍后再试" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

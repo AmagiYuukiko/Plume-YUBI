@@ -7,6 +7,7 @@ package com.yg.frenchasr.core
  */
 object Gemini {
 
+    /** 旧下拉列表用的 7 个常用目标语言（保持原顺序与显示名，勿破坏既有 UI） */
     val TARGETS: Map<String, String> = linkedMapOf(
         "zh" to "简体中文",
         "en" to "English",
@@ -15,6 +16,28 @@ object Gemini {
         "ko" to "한국어",
         "de" to "Deutsch",
         "es" to "español"
+    )
+
+    /**
+     * 全部 14 种 [LangPolicy.COHERE_LANGS] 的自然语言名。
+     * 双语模式的目标语言不再只有旧下拉列表那 7 种；缺名字时提示词里只能塞裸代码，
+     * 模型容易把 `it` 当成英文缩写之类的噪声。
+     */
+    val ALL_LANG_NAMES: Map<String, String> = linkedMapOf(
+        "fr" to "français",
+        "en" to "English",
+        "zh" to "简体中文",
+        "de" to "Deutsch",
+        "es" to "español",
+        "it" to "italiano",
+        "pt" to "português",
+        "nl" to "Nederlands",
+        "pl" to "polski",
+        "el" to "Ελληνικά",
+        "ja" to "日本語",
+        "ko" to "한국어",
+        "vi" to "Tiếng Việt",
+        "ar" to "العربية"
     )
 
     val MODELS: List<String> = listOf(
@@ -29,18 +52,43 @@ object Gemini {
     const val CONTEXT_HISTORY = "【前文对照（供术语与上下文参考）】"
     const val CONTEXT_TARGET = "【待处理的识别结果】"
 
-    fun targetName(code: String): String = TARGETS[code] ?: code
+    fun targetName(code: String): String = TARGETS[code] ?: ALL_LANG_NAMES[code] ?: code
 
-    fun systemPrompt(target: String): String {
+    /**
+     * 系统提示词。
+     *
+     * @param sourceLang 已知的原文语种（双语路由的 `detectedLang`）。
+     *   为空时保持旧的「法语为主」行为，100% 向后兼容；
+     *   非空时明确告知模型原文语种，只纠该语种的 ASR 错误，`corrected_source` 绝不翻译，
+     *   `translation` 严格输出目标语种——否则中文原文会被按法语校对/输出，互译只剩一种语言。
+     */
+    fun systemPrompt(target: String, sourceLang: String? = null): String {
         val name = targetName(target)
-        return "你是专业法语音频转写校对员兼翻译。\n" +
+        val src = sourceLang?.trim().orEmpty()
+        if (src.isEmpty()) return legacySystemPrompt(target, name)
+
+        val srcName = targetName(src)
+        val sameLang = src == target
+        return "你是专业的多语种音频转写校对员兼翻译。\n" +
+            "输入是本地 ASR 的定稿文本，原文语种是 ${srcName}（$src）。\n" +
+            "任务：\n" +
+            "1) 只纠正原文中的 ${srcName} 识别错误（同音词、专有名词、标点、变音符号），" +
+            "corrected_source 必须保持为 ${srcName}，绝不能把 corrected_source 翻译成其他语言；\n" +
+            "2) 再把纠正后的内容严格翻译为 $name（$target），输出 translation。" +
+            (if (sameLang) "原文与目标语言相同，translation 直接给出 $name 的润色版。"
+            else "不要被前文历史里其他语种的对话带偏，translation 只用 $name。") + "\n" +
+            "只输出 JSON，字段为 corrected_source 与 translation，不要任何解释。"
+    }
+
+    /** 旧版提示词：没有原文语种信息时沿用（桌面端 app/translate.py 的同一套结构） */
+    private fun legacySystemPrompt(target: String, name: String): String =
+        "你是专业法语音频转写校对员兼翻译。\n" +
             "输入是本地 ASR（法语为主）的定稿文本，可能包含同音词错误、专有名词误写、缺失重音符号。\n" +
             "任务：\n" +
             "1) 先在不改变原意的前提下纠正明显的法语识别错误（同音词、专有名词、标点、重音符号），输出 corrected_source；\n" +
             "2) 再把纠正后的内容翻译成 $name（语言代码 $target），输出 translation。\n" +
             "若原文已是 $name，则 translation 直接给出润色版。\n" +
             "只输出 JSON，字段为 corrected_source 与 translation，不要任何解释。"
-    }
 
     /** 与桌面端一致的三段式：对话背景 / 前文对照 / 待处理文本 */
     fun userPrompt(text: String, contextPrompt: String, history: List<String>): String {
@@ -57,13 +105,19 @@ object Gemini {
         return sb.toString()
     }
 
-    /** 组装 generateContent 请求体（含 responseSchema，强制结构化输出） */
+    /**
+     * 组装 generateContent 请求体（含 responseSchema，强制结构化输出）。
+     *
+     * @param sourceLang 非空时透传给 [systemPrompt]，让模型知道原文语种并严格按该语种纠错、
+     *   按 [target] 翻译；默认 null 与旧行为完全一致。
+     */
     fun requestBody(
         text: String,
         target: String,
         contextPrompt: String,
         history: List<String>,
-        temperature: Double = 0.2
+        temperature: Double = 0.2,
+        sourceLang: String? = null
     ): String {
         val schema = mapOf(
             "type" to "OBJECT",
@@ -74,7 +128,7 @@ object Gemini {
             "required" to listOf("corrected_source", "translation")
         )
         val body = linkedMapOf<String, Any?>(
-            "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to systemPrompt(target)))),
+            "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to systemPrompt(target, sourceLang)))),
             "contents" to listOf(
                 mapOf(
                     "role" to "user",

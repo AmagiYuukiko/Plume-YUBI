@@ -1,7 +1,40 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveReleaseProp(propKey: String, envKey: String, trimValue: Boolean = true): String? {
+    val fromFile = keystoreProps.getProperty(propKey)?.let { if (trimValue) it.trim() else it }
+    val fromEnv = System.getenv(envKey)?.let { if (trimValue) it.trim() else it }
+    return (fromFile?.takeIf { it.isNotEmpty() } ?: fromEnv?.takeIf { it.isNotEmpty() })
+        ?.takeUnless { it.startsWith("<YOUR_") && it.endsWith(">") }
+}
+
+val releaseStoreFile: File? = resolveReleaseProp("storeFile", "YUBI_KEYSTORE_PATH")?.let { raw ->
+    if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+        File(System.getProperty("user.home"), raw.substring(2))
+    } else {
+        val f = File(raw)
+        if (f.isAbsolute) f else rootProject.file(raw)
+    }
+}
+val releaseStorePass = resolveReleaseProp("storePassword", "YUBI_KEYSTORE_PASS", trimValue = false)
+val releaseKeyAlias = resolveReleaseProp("keyAlias", "YUBI_KEY_ALIAS")
+val releaseKeyPass = resolveReleaseProp("keyPassword", "YUBI_KEY_PASS", trimValue = false) ?: releaseStorePass
+val hasReleaseKeystore = releaseStoreFile != null &&
+    releaseStoreFile.isFile &&
+    !releaseStorePass.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPass.isNullOrEmpty()
 
 android {
     namespace = "com.yg.frenchasr"
@@ -17,6 +50,17 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -24,8 +68,12 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // 允许直接安装：release 也用 debug 签名（仅本地评测用）
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                println("[signing] 未检测到有效 release keystore（keystore.properties / YUBI_KEYSTORE_*），release 回退到 debug 签名")
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -66,6 +114,8 @@ dependencies {
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.2.0")
+    implementation("androidx.drawerlayout:drawerlayout:1.2.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
     // registerForActivityResult 需要较新的 activity（appcompat 1.2.0 只带 activity 1.1.0）
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

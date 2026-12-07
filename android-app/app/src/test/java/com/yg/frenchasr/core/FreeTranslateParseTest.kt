@@ -75,11 +75,49 @@ class FreeTranslateParseTest {
     fun urlsCarryEncodingAndTarget() {
         val g = FreeTranslateParse.googleUrl("Bonjour et bienvenue", "zh")
         assertTrue(g.startsWith("https://translate.googleapis.com/translate_a/single?client=gtx"))
+        assertTrue(g.contains("sl=auto"))
         assertTrue(g.contains("tl=zh-CN"))
         assertTrue(g.contains("q=Bonjour+et+bienvenue"))
 
         val m = FreeTranslateParse.myMemoryUrl("Bonjour", "fr", "zh")
         assertTrue(m.contains("langpair=fr%7Czh-CN"))
+    }
+
+    @Test
+    fun googleUrlDefaultsToAutoSource() {
+        assertTrue(FreeTranslateParse.googleUrl("Bonjour", "zh").contains("sl=auto"))
+        assertTrue(FreeTranslateParse.googleUrl("Bonjour", "zh", "auto").contains("sl=auto"))
+        assertTrue(FreeTranslateParse.googleUrl("Bonjour", "zh", "  ").contains("sl=auto"))
+        assertTrue(FreeTranslateParse.googleUrl("Bonjour", "zh", "AUTO").contains("sl=auto"))
+    }
+
+    @Test
+    fun googleUrlUsesExplicitSourceLanguage() {
+        // zh 要映射成 Google 认的 zh-CN，否则短词会被当成别的语种直接不翻译
+        val zhToFr = FreeTranslateParse.googleUrl("你好", "fr", "zh")
+        assertTrue(zhToFr.contains("sl=zh-CN"))
+        assertTrue(zhToFr.contains("tl=fr"))
+        assertFalse("显式源语种不能被 auto 覆盖", zhToFr.contains("sl=auto"))
+
+        val frToZh = FreeTranslateParse.googleUrl("Bonjour", "zh", "fr")
+        assertTrue(frToZh.contains("sl=fr"))
+        assertTrue(frToZh.contains("tl=zh-CN"))
+        assertFalse(frToZh.contains("sl=auto"))
+
+        val enToJa = FreeTranslateParse.googleUrl("Hello", "ja", "en")
+        assertTrue(enToJa.contains("sl=en"))
+        assertTrue(enToJa.contains("tl=ja"))
+    }
+
+    @Test
+    fun nllbHintDescribesBidirectionalMultilingual() {
+        val hint = FreeTranslateParse.hint(FreeTranslateParse.LOCAL_NLLB)
+        assertTrue(hint, hint.contains("14 种"))
+        assertTrue(hint, hint.contains("双向"))
+        // 「只做 fr→zh」是过时口径，必须去掉（默认方向仍可提及）
+        assertFalse(hint, hint.contains("只做 fr→zh"))
+        // OPUS 仍是单向，提示保留
+        assertTrue(FreeTranslateParse.hint(FreeTranslateParse.LOCAL_OPUS).contains("只做 fr→zh"))
     }
 
     @Test

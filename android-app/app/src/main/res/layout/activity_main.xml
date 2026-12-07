@@ -1,173 +1,246 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/appRoot"
+<androidx.drawerlayout.widget.DrawerLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
-    android:orientation="vertical">
+    android:background="@color/bg_canvas">
 
-    <!-- 全局应用条：标题 + 模型状态胶囊，四页共用 -->
-    <LinearLayout
-        android:id="@+id/appBar"
+    <!-- ═══════════════ 主界面：极简双语聊天流 + 底部唯一录音键 ═══════════════ -->
+    <FrameLayout
+        android:id="@+id/mainContent"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/bg"
-        android:gravity="center_vertical"
-        android:paddingBottom="@dimen/space_2"
-        android:orientation="horizontal"
-        android:paddingStart="@dimen/page_pad_h"
-        android:paddingTop="@dimen/page_pad_top"
-        android:paddingEnd="@dimen/page_pad_h">
+        android:layout_height="match_parent"
+        android:background="@color/bg_canvas"
+        android:clipChildren="false"
+        android:clipToPadding="false">
 
         <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
             android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/tvTitle"
-                style="@style/PageTitle"
+            <!-- 极简顶栏（64dp，无底部分割线） -->
+            <LinearLayout
+                android:id="@+id/appBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:maxLines="1"
-                android:text="转写" />
+                android:gravity="center_vertical"
+                android:minHeight="@dimen/topbar_h"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/page_pad_h"
+                android:paddingTop="@dimen/page_pad_top"
+                android:paddingEnd="@dimen/page_pad_h"
+                android:paddingBottom="@dimen/space_2">
 
-            <TextView
-                android:id="@+id/tvSub"
-                style="@style/PageSub"
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvBrand"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:includeFontPadding="false"
+                            android:letterSpacing="-0.02"
+                            android:text="@string/app_name"
+                            android:textColor="@color/text_primary"
+                            android:textSize="@dimen/fs_brand"
+                            android:textStyle="bold" />
+
+                        <View
+                            android:id="@+id/dotModelStatus"
+                            android:layout_width="@dimen/status_dot_size"
+                            android:layout_height="@dimen/status_dot_size"
+                            android:layout_marginStart="@dimen/space_2"
+                            android:background="@drawable/bg_dot_muted" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="—"
+                        android:textColor="@color/text_muted"
+                        android:textSize="@dimen/fs_caption" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnOpenDrawer"
+                    android:layout_width="@dimen/topbar_btn_size"
+                    android:layout_height="@dimen/topbar_btn_size"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_open_workbench"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_sliders" />
+            </LinearLayout>
+
+            <!-- 聊天记录流 -->
+            <FrameLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:maxLines="1"
-                android:text="OnePlus PKX110 · arm64-v8a" />
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvChat"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:overScrollMode="never"
+                    android:paddingStart="@dimen/page_pad_h"
+                    android:paddingTop="@dimen/chat_pad_top"
+                    android:paddingEnd="@dimen/page_pad_h"
+                    android:paddingBottom="@dimen/chat_pad_bottom" />
+
+                <TextView
+                    android:id="@+id/tvEmptyHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:paddingStart="@dimen/space_8"
+                    android:paddingEnd="@dimen/space_8"
+                    android:paddingBottom="72dp"
+                    android:text="@string/empty_chat_hint"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_body_s" />
+            </FrameLayout>
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/tvState"
-            style="@style/Pill"
-            android:layout_width="wrap_content"
+        <!-- 底部柔和渐变遮罩 -->
+        <View
+            android:id="@+id/bottomFade"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/bottom_fade_h"
+            android:layout_gravity="bottom"
+            android:background="@drawable/bg_bottom_fade" />
+
+        <!-- 底部录音键（录音键严格水平居中；双语双按钮模式下左右等宽槽位对称排布 A / B 胶囊，绝不挤压） -->
+        <FrameLayout
+            android:id="@+id/bottomControls"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="未加载" />
-    </LinearLayout>
+            android:layout_gravity="bottom"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:minHeight="@dimen/record_host_size">
 
-    <!-- 页面容器：四页同时存在，仅切换可见性，状态与引擎不重建 -->
-    <FrameLayout
-        android:id="@+id/pageHost"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
+            <com.yg.frenchasr.ui.RecordButtonView
+                android:id="@+id/btnRecord"
+                android:layout_width="@dimen/record_host_size"
+                android:layout_height="@dimen/record_host_size"
+                android:layout_gravity="center"
+                android:contentDescription="@string/cd_record_toggle" />
 
-        <include
-            android:id="@+id/pageTranscribe"
-            layout="@layout/page_transcribe"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            <LinearLayout
+                android:id="@+id/bilingualBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/space_3"
+                android:paddingEnd="@dimen/space_3"
+                android:visibility="gone">
 
-        <include
-            android:id="@+id/pageModels"
-            layout="@layout/page_models"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone" />
+                <FrameLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:paddingEnd="@dimen/space_2">
 
-        <include
-            android:id="@+id/pageLang"
-            layout="@layout/page_lang"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/btnSpeakA"
+                        android:layout_width="wrap_content"
+                        android:layout_height="@dimen/bilingual_pill_h"
+                        android:layout_gravity="end|center_vertical"
+                        android:background="@drawable/bg_pill_obsidian"
+                        android:clickable="true"
+                        android:elevation="@dimen/elevation_card"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="A · 中文"
+                        android:textColor="@color/on_obsidian"
+                        android:textSize="@dimen/fs_label" />
+                </FrameLayout>
 
-        <include
-            android:id="@+id/pageParams"
-            layout="@layout/page_params"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone" />
+                <!-- 中心透明占位：严格为 64dp 录音键 + 左右留白让路，不拦截点击 -->
+                <View
+                    android:layout_width="@dimen/bilingual_center_gap"
+                    android:layout_height="1dp"
+                    android:clickable="false"
+                    android:focusable="false" />
+
+                <FrameLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:paddingStart="@dimen/space_2">
+
+                    <TextView
+                        android:id="@+id/btnSpeakB"
+                        android:layout_width="wrap_content"
+                        android:layout_height="@dimen/bilingual_pill_h"
+                        android:layout_gravity="start|center_vertical"
+                        android:background="@drawable/bg_pill_muted_clickable"
+                        android:clickable="true"
+                        android:elevation="@dimen/elevation_card"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="B · 法语"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/fs_label" />
+                </FrameLayout>
+            </LinearLayout>
+        </FrameLayout>
     </FrameLayout>
 
-    <!-- 底部导航：四项，每屏只做一件事 -->
-    <LinearLayout
-        android:id="@+id/navBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_nav"
-        android:minHeight="@dimen/navbar_h"
-        android:orientation="horizontal">
+    <!-- ═══════════════ 右侧边工作栏（左滑或右上角图标呼出） ═══════════════ -->
+    <FrameLayout
+        android:id="@+id/drawerContainer"
+        android:layout_width="320dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:background="@drawable/bg_drawer_right"
+        android:clickable="true"
+        android:clipToOutline="true"
+        android:elevation="12dp"
+        android:focusable="true">
 
-        <LinearLayout
-            android:id="@+id/navTranscribe"
-            style="@style/NavItem"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1">
+        <include
+            layout="@layout/drawer_workbench"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
 
-            <ImageView
-                android:id="@+id/navTranscribeIcon"
-                style="@style/NavIcon"
-                android:contentDescription="@string/tab_transcribe"
-                android:src="@drawable/ic_nav_transcribe" />
-
-            <TextView
-                android:id="@+id/navTranscribeLabel"
-                style="@style/NavLabel"
-                android:text="@string/tab_transcribe" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/navModels"
-            style="@style/NavItem"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1">
-
-            <ImageView
-                android:id="@+id/navModelsIcon"
-                style="@style/NavIcon"
-                android:contentDescription="@string/tab_models"
-                android:src="@drawable/ic_nav_models" />
-
-            <TextView
-                android:id="@+id/navModelsLabel"
-                style="@style/NavLabel"
-                android:text="@string/tab_models" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/navLang"
-            style="@style/NavItem"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1">
-
-            <ImageView
-                android:id="@+id/navLangIcon"
-                style="@style/NavIcon"
-                android:contentDescription="@string/tab_lang"
-                android:src="@drawable/ic_nav_lang" />
-
-            <TextView
-                android:id="@+id/navLangLabel"
-                style="@style/NavLabel"
-                android:text="@string/tab_lang" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/navParams"
-            style="@style/NavItem"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1">
-
-            <ImageView
-                android:id="@+id/navParamsIcon"
-                style="@style/NavIcon"
-                android:contentDescription="@string/tab_params"
-                android:src="@drawable/ic_nav_params" />
-
-            <TextView
-                android:id="@+id/navParamsLabel"
-                style="@style/NavLabel"
-                android:text="@string/tab_params" />
-        </LinearLayout>
-    </LinearLayout>
-</LinearLayout>
+</androidx.drawerlayout.widget.DrawerLayout>

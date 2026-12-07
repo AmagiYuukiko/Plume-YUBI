@@ -1,47 +1,83 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  设计 token · 颜色（暗色方案）
-  键名与 values/colors.xml 完全一致；页面/卡片/文字/主色/语义色语义不变，
-  只把明度关系翻转：深底、低饱和表面、发丝描边、单一主色提亮。
+  语笔（Plume）消费级设计系统 · 颜色令牌（暗色方案）
+  保持克制的中性深炭灰纸感层级，语义色与亮色一一对应。
 -->
 <resources>
 
-    <color name="bg">#0A0E14</color>
-    <color name="surface">#121924</color>
-    <color name="surface_alt">#18212E</color>
-    <color name="line">#212C3A</color>
-    <color name="line_strong">#2E3D50</color>
+    <!-- 背景与表面 -->
+    <color name="bg_canvas">#121214</color>
+    <color name="bg_surface">#1C1C1F</color>
+    <color name="bg_surface_draft">#EB19191C</color>
+    <color name="bg_bubble_a">#1C1C1F</color>
+    <color name="bg_bubble_b">#27272D</color>
+    <color name="bg_bubble_draft_a">#EB19191C</color>
+    <color name="bg_bubble_draft_b">#EB222228</color>
+    <color name="border_bubble">#323238</color>
+    <color name="bg_pill_muted">#27272B</color>
+    <color name="bg_pill_muted_press">#323237</color>
+    <color name="scrim_drawer">#80000000</color>
 
-    <color name="text">#EDF3FA</color>
-    <color name="text_soft">#B3C0CF</color>
-    <color name="text_dim">#7B8798</color>
+    <!-- 文字与分隔线 -->
+    <color name="text_primary">#F4F4F5</color>
+    <color name="text_secondary">#B4B4BC</color>
+    <color name="text_muted">#84848E</color>
+    <color name="divider_hairline">#2A2A2F</color>
+    <color name="border_draft">#3F3F46</color>
+    <color name="border_subtle">#323238</color>
 
-    <color name="accent">#6E9DFF</color>
-    <color name="accent_press">#4F80E6</color>
-    <color name="accent_soft">#16253D</color>
-    <color name="accent_line">#2C4A78</color>
-    <color name="on_accent">#06121F</color>
+    <!-- 品牌与语义色 -->
+    <color name="accent_obsidian">#F4F4F5</color>
+    <color name="accent_obsidian_press">#D4D4D8</color>
+    <color name="on_obsidian">#18181B</color>
 
-    <color name="ok">#3FD39B</color>
-    <color name="ok_soft">#0E2620</color>
-    <color name="warn">#E9B45C</color>
-    <color name="warn_soft">#2A2114</color>
-    <color name="err">#FF7C7C</color>
-    <color name="err_soft">#2C1A1D</color>
+    <color name="status_ready">#34D399</color>
+    <color name="status_ready_soft">#122A22</color>
+    <color name="status_recording">#F43F5E</color>
+    <color name="status_recording_press">#E11D48</color>
+    <color name="status_loading">#FBBF24</color>
+    <color name="status_loading_soft">#2B2110</color>
+    <color name="status_warning">#F87171</color>
+    <color name="status_warning_soft">#2D1618</color>
 
-    <color name="chip">#1A232F</color>
-    <color name="chip_on">#1D3355</color>
+    <!-- 控件轨道与阴影 -->
+    <color name="switch_track_off">#3A3A40</color>
+    <color name="switch_thumb">#18181B</color>
+    <color name="slider_track_bg">#34343A</color>
+    <color name="cursor_blink">#34D399</color>
+    <color name="fade_bottom_start">#00121214</color>
+    <color name="fade_bottom_mid">#CC121214</color>
+    <color name="fade_bottom_end">#FF121214</color>
 
-    <color name="card">@color/surface</color>
-    <color name="card_stroke">@color/line</color>
-    <color name="accent_dim">@color/chip_on</color>
-
-    <color name="hero_bg">#0F1826</color>
-    <color name="hero_line">#23364F</color>
-    <color name="hero_glow">#132033</color>
-
-    <color name="scrim">#33000000</color>
-    <color name="ripple">#33FFFFFF</color>
-
-    <color name="nav_bg">#0D1218</color>
+    <!-- 兼容旧键名 -->
+    <color name="bg">@color/bg_canvas</color>
+    <color name="surface">@color/bg_surface</color>
+    <color name="surface_alt">@color/bg_pill_muted</color>
+    <color name="line">@color/divider_hairline</color>
+    <color name="line_strong">@color/border_subtle</color>
+    <color name="text">@color/text_primary</color>
+    <color name="text_soft">@color/text_secondary</color>
+    <color name="text_dim">@color/text_muted</color>
+    <color name="accent">@color/accent_obsidian</color>
+    <color name="accent_press">@color/accent_obsidian_press</color>
+    <color name="accent_soft">@color/bg_pill_muted</color>
+    <color name="accent_line">@color/border_subtle</color>
+    <color name="on_accent">@color/on_obsidian</color>
+    <color name="ok">@color/status_ready</color>
+    <color name="ok_soft">@color/status_ready_soft</color>
+    <color name="warn">@color/status_loading</color>
+    <color name="warn_soft">@color/status_loading_soft</color>
+    <color name="err">@color/status_warning</color>
+    <color name="err_soft">@color/status_warning_soft</color>
+    <color name="chip">@color/bg_pill_muted</color>
+    <color name="chip_on">@color/accent_obsidian</color>
+    <color name="card">@color/bg_surface</color>
+    <color name="card_stroke">@color/divider_hairline</color>
+    <color name="accent_dim">@color/bg_pill_muted</color>
+    <color name="hero_bg">@color/bg_surface</color>
+    <color name="hero_line">@color/divider_hairline</color>
+    <color name="hero_glow">@color/bg_surface_draft</color>
+    <color name="scrim">@color/scrim_drawer</color>
+    <color name="ripple">#26FFFFFF</color>
+    <color name="nav_bg">@color/bg_surface</color>
 </resources>

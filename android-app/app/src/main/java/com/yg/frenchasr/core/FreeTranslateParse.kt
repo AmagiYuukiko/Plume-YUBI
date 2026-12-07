@@ -18,7 +18,7 @@ object FreeTranslateParse {
     /** 纯端侧 OPUS-MT：法语 → 英语 → 中文 两段级联，ONNX int8 合计约 282 MB，不联网 */
     const val LOCAL_OPUS = "local-opus"
 
-    /** 纯端侧 NLLB-600M：法语 → 中文 单跳，ONNX int8 约 1.1 GB，不联网 */
+    /** 纯端侧 NLLB-600M：多语（Flores-200）单跳直译，支持双语双向互译，ONNX int8 约 1.1 GB，不联网 */
     const val LOCAL_NLLB = "local-nllb"
 
     val ENGINE_IDS = listOf(GEMINI, GOOGLE, MYMEMORY, LOCAL_OPUS, LOCAL_NLLB)
@@ -38,7 +38,7 @@ object FreeTranslateParse {
         GOOGLE -> "免 Key 直连 translate.googleapis.com，速度快、只给译文不纠错；国内网络可能需要代理"
         MYMEMORY -> "免 Key 调用 api.mymemory.translated.net，匿名有每日字符配额，只给译文不纠错"
         LOCAL_OPUS -> "纯端侧，先译成英文再译成中文（两跳），速度快但术语会被二次损耗；只做 fr→zh"
-        LOCAL_NLLB -> "纯端侧，法语直译中文（单跳），术语更稳；模型大、每句 1.5–3 秒；只做 fr→zh"
+        LOCAL_NLLB -> "纯端侧，NLLB-600M 多语直译（单跳），支持中/英/法/日/韩等 14 种语言双向互译（默认 fr→zh）；模型大、每句 1.5–3 秒"
         else -> "Gemini 走 generateContent，同时做上下文纠错 + 翻译，需要 API Key"
     }
 
@@ -63,9 +63,12 @@ object FreeTranslateParse {
 
     fun encode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
-    fun googleUrl(text: String, target: String): String =
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
-            googleTarget(target) + "&dt=t&q=" + encode(text)
+    fun googleUrl(text: String, target: String, source: String = "auto"): String {
+        // 显式源语种能避免短词被 Google 猜错（"oui" / "好" 之类），默认仍交给 Google 自动判断。
+        val sl = source.trim().let { if (it.isEmpty() || it.equals("auto", true)) "auto" else googleTarget(it) }
+        return "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + sl +
+            "&tl=" + googleTarget(target) + "&dt=t&q=" + encode(text)
+    }
 
     fun myMemoryUrl(text: String, source: String, target: String): String =
         "https://api.mymemory.translated.net/get?q=" + encode(text) +
