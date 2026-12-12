@@ -48,12 +48,17 @@ object ModelDownloadSource {
 
     /**
      * 候选下载源，按优先级排序且去重（按 URL 归一化后比较）：
+     * 国内默认优先高速直连，避免国内用户在 GitHub 直连上白等 20 秒超时：
      * 1. 自定义镜像（仅在 [customMirrorBase] 非空白时；自动补结尾 `/`）
-     * 2. GitHub 直连
+     * 2. ModelScope 魔搭社区镜像（国内高速直连）
      * 3. 国内加速镜像（gh-proxy）
-     * 4. ModelScope 镜像
+     * 4. GitHub 官方直连（海外或备用兜底）
      */
-    fun candidatesFor(spec: ModelSpec, customMirrorBase: String? = null): List<MirrorCandidate> {
+    fun candidatesFor(
+        spec: ModelSpec,
+        customMirrorBase: String? = null,
+        preferDomestic: Boolean = true
+    ): List<MirrorCandidate> {
         val file = archiveFileName(spec)
         // LinkedHashMap 保序 + 去重：同一个 URL 只留第一次出现的那个名字
         val ordered = LinkedHashMap<String, MirrorCandidate>()
@@ -66,9 +71,15 @@ object ModelDownloadSource {
 
         val custom = customMirrorBase?.trim()
         if (!custom.isNullOrBlank()) add("自定义镜像", normalizeBase(custom))
-        add("GitHub 直连", GITHUB_BASE)
-        add("国内加速镜像", GHPROXY_MIRROR_BASE)
-        add("ModelScope 镜像", MODELSCOPE_BASE)
+        if (preferDomestic) {
+            add("ModelScope 镜像", MODELSCOPE_BASE)
+            add("国内加速镜像", GHPROXY_MIRROR_BASE)
+            add("GitHub 直连", GITHUB_BASE)
+        } else {
+            add("GitHub 直连", GITHUB_BASE)
+            add("国内加速镜像", GHPROXY_MIRROR_BASE)
+            add("ModelScope 镜像", MODELSCOPE_BASE)
+        }
         return ordered.values.toList()
     }
 

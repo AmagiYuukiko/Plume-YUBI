@@ -56,9 +56,9 @@ class ModelDialogView(
             Ui.pad(this, 20, 16, 20, 8)
         }
         val intro = TextView(activity).apply {
-            text = "四个模型任选一个下载即可，不用全下：想最准用「Cohere」，想省内存用「Canary」，" +
-                "要术语热词用「Qwen」，要事后精修用「Whisper」。卡片上先看标签和体积，点「详情」再看解释。\n" +
-                "下载走 GitHub 直链，支持断点续传，可以随时取消、下次接着下。"
+            text = "任选一个模型即可，不用全装：想最准用「Cohere」，想省内存用「Canary」，" +
+                "要术语热词用「Qwen」，要中英流式用「Zipformer」，要事后精修用「Whisper」。\n" +
+                "支持直接点开网盘 .yubipack 离线包导入，在线下载默认走国内魔搭镜像（支持断点续传）。"
             setTextColor(Ui.color(activity, R.color.text_soft))
             Ui.textSize(this, R.dimen.fs_body_s)
             setLineSpacing(Ui.dp(activity, 3f).toFloat(), 1f)

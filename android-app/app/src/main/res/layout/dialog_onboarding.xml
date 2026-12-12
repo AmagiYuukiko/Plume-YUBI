@@ -84,6 +84,22 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="@dimen/fs_body_s" />
 
+            <!-- 本机性能体检与推荐包提示条 -->
+            <TextView
+                android:id="@+id/tvOnboardDeviceTip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2_5"
+                android:background="@drawable/bg_pill_muted"
+                android:lineSpacingExtra="2dp"
+                android:paddingStart="@dimen/space_3"
+                android:paddingTop="@dimen/space_2"
+                android:paddingEnd="@dimen/space_3"
+                android:paddingBottom="@dimen/space_2"
+                android:text="正在检测本机配置…"
+                android:textColor="@color/text_primary"
+                android:textSize="@dimen/fs_caption" />
+
             <!-- 预设 A：轻量法语 / 欧语（默认选中） -->
             <LinearLayout
                 android:id="@+id/cardPresetLight"
@@ -255,7 +271,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/btn_h"
                 android:layout_marginTop="@dimen/space_4"
-                android:text="下载并启用" />
+                android:text="国内镜像下载并启用" />
+
+            <Button
+                android:id="@+id/btnOnboardImportPack"
+                style="@style/PlumeMutedPillBtn"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/btn_h_sm"
+                android:layout_marginTop="@dimen/space_2"
+                android:text="已下载网盘离线包？点此直接导入（.yubipack）"
+                android:textColor="@color/text_primary" />
         </LinearLayout>
 
         <!-- ───── 第 2 步：用内置示例试跑 ───── -->

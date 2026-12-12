@@ -25,10 +25,50 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- 国内用户从夸克/百度网盘/微信/文件管理直接点击 .yubipack / .tar.bz2 / .zip 打开导入 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-bzip2" />
+                <data android:mimeType="application/x-tar" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.yubipack" />
+                <data android:pathPattern=".*\\..*\\.yubipack" />
+                <data android:pathPattern=".*\\..*\\..*\\.yubipack" />
+                <data android:pathPattern=".*\\.tar\\.bz2" />
+            </intent-filter>
+
+            <!-- 兼容部分国产 ROM 隐藏「打开方式」：支持从网盘/微信通过「分享 → 语笔」单选或多选导入 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-bzip2" />
+                <data android:mimeType="application/x-tar" />
             </intent-filter>
         </activity>
 

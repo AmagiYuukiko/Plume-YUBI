@@ -11,7 +11,10 @@ import androidx.appcompat.app.AlertDialog
 import com.yg.frenchasr.R
 import com.yg.frenchasr.cloud.ModelManager
 import com.yg.frenchasr.core.AsrSettings
+import com.yg.frenchasr.core.DeviceProbe
+import com.yg.frenchasr.core.DeviceReport
 import com.yg.frenchasr.core.Fmt
+import com.yg.frenchasr.core.ModelFit
 import com.yg.frenchasr.core.ModelSpec
 import com.yg.frenchasr.core.ModelSpecs
 import com.yg.frenchasr.core.Ui
@@ -44,10 +47,12 @@ class InlineModelListController(
     private val activeDownloads = HashMap<String, ActiveDownload>()
     private val expandedIds = HashSet<String>()
     private val progressHolders = HashMap<String, Pair<ProgressBar, TextView>>()
+    private var lastReport: DeviceReport? = null
 
     fun refresh() {
         container.removeAllViews()
         progressHolders.clear()
+        lastReport = DeviceProbe.probe(activity, models.root)
         val current = settings()
         val ordered = ModelSpecs.all.sortedWith(
             compareBy(
@@ -105,7 +110,16 @@ class InlineModelListController(
         dotActive.visibility = if (isCurrent) View.VISIBLE else View.GONE
         dotActive.setBackgroundResource(if (isReady) R.drawable.bg_dot_ready else R.drawable.bg_dot_loading)
 
-        // 副标题与高内存标签（对齐图 4）
+        // 副标题与本机性能适配标签
+        val fitInfo = lastReport?.fitOf(spec.id)
+        val fitTag = fitInfo?.let {
+            when (it.fit) {
+                ModelFit.RECOMMENDED -> "本机推荐"
+                ModelFit.TIGHT -> "内存偏紧"
+                ModelFit.NOT_RECOMMENDED -> "不建议"
+                ModelFit.COMPATIBLE -> null
+            }
+        }
         val sizeStr = if (isReady && st.bytes > 0) compactSize(st.bytes, isBytes = true) else compactSize(spec.packedMb.toLong(), isBytes = false)
         when {
             dl != null -> {
@@ -117,19 +131,25 @@ class InlineModelListController(
                 tvWarnBadge.visibility = View.GONE
             }
             isReady -> {
-                tvMeta.text = "已就绪 · $sizeStr"
+                tvMeta.text = if (fitTag == "本机推荐") "已就绪 · $sizeStr · 推荐" else "已就绪 · $sizeStr"
                 tvWarnBadge.visibility = View.GONE
             }
             st.state == ModelManager.State.PARTIAL -> {
                 tvMeta.text = "未完成 · 可续传"
-                tvWarnBadge.visibility = if (isHighRam) View.VISIBLE else View.GONE
-            }
-            else -> {
-                if (isHighRam) {
-                    tvMeta.text = "未安装"
+                if (isHighRam || fitInfo?.fit == ModelFit.NOT_RECOMMENDED) {
+                    tvWarnBadge.text = fitTag ?: "高内存"
                     tvWarnBadge.visibility = View.VISIBLE
                 } else {
+                    tvWarnBadge.visibility = View.GONE
+                }
+            }
+            else -> {
+                if (fitInfo?.fit == ModelFit.NOT_RECOMMENDED || fitInfo?.fit == ModelFit.TIGHT || isHighRam) {
                     tvMeta.text = "未安装 · $sizeStr"
+                    tvWarnBadge.text = fitTag ?: "高内存"
+                    tvWarnBadge.visibility = View.VISIBLE
+                } else {
+                    tvMeta.text = if (fitTag != null) "未安装 · $sizeStr · $fitTag" else "未安装 · $sizeStr"
                     tvWarnBadge.visibility = View.GONE
                 }
             }

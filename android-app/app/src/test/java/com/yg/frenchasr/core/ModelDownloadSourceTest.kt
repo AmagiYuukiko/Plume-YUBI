@@ -52,15 +52,19 @@ class ModelDownloadSourceTest {
     fun candidatesAreOrderedAndComplete() {
         val list = ModelDownloadSource.candidatesFor(ModelSpecs.CANARY)
         assertEquals(3, list.size)
-        assertEquals(listOf("GitHub 直连", "国内加速镜像", "ModelScope 镜像"), list.map { it.name })
+        // 国内默认优先 ModelScope 魔搭镜像，再回退加速镜像与 GitHub
+        assertEquals(listOf("ModelScope 镜像", "国内加速镜像", "GitHub 直连"), list.map { it.name })
 
         val file = ModelDownloadSource.archiveFileName(ModelSpecs.CANARY)
-        assertEquals(GITHUB_BASE + file, list[0].url)
+        assertEquals(MODELSCOPE_BASE + file, list[0].url)
         assertEquals(GHPROXY_MIRROR_BASE + file, list[1].url)
-        assertEquals(MODELSCOPE_BASE + file, list[2].url)
-        assertTrue(list[0].url.startsWith("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"))
+        assertEquals(GITHUB_BASE + file, list[2].url)
+        assertTrue(list[0].url.startsWith("https://modelscope.cn/"))
         assertTrue(list[1].url.startsWith("https://gh-proxy.com/https://github.com/"))
-        assertTrue(list[2].url.startsWith("https://modelscope.cn/"))
+        assertTrue(list[2].url.startsWith("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"))
+
+        val overseas = ModelDownloadSource.candidatesFor(ModelSpecs.CANARY, preferDomestic = false)
+        assertEquals(listOf("GitHub 直连", "国内加速镜像", "ModelScope 镜像"), overseas.map { it.name })
     }
 
     @Test

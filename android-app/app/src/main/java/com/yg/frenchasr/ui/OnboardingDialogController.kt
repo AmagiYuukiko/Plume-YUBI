@@ -11,6 +11,8 @@ import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import com.yg.frenchasr.R
 import com.yg.frenchasr.cloud.ModelManager
+import com.yg.frenchasr.core.DeviceProbe
+import com.yg.frenchasr.core.DeviceReport
 import com.yg.frenchasr.core.Fmt
 import com.yg.frenchasr.core.ModelSpec
 import com.yg.frenchasr.core.ModelSpecs
@@ -37,7 +39,8 @@ class OnboardingDialogController(
     private val onRunSample: () -> Unit,
     private val onStartSpeaking: () -> Unit,
     private val onComplete: () -> Unit,
-    private val onToast: (String) -> Unit
+    private val onToast: (String) -> Unit,
+    private val onImportPackClick: (() -> Unit)? = null
 ) {
 
     /** 一次进行中的下载：job 在 download() 返回后回填，回调通过身份比较判断是否仍有效 */
@@ -59,6 +62,7 @@ class OnboardingDialogController(
         val btnSkip: Button = root.findViewById(R.id.btnOnboardSkip)
 
         val boxDownload: LinearLayout = root.findViewById(R.id.boxStepDownload)
+        val tvDeviceTip: TextView = root.findViewById(R.id.tvOnboardDeviceTip)
         val boxSample: LinearLayout = root.findViewById(R.id.boxStepSample)
         val boxSpeak: LinearLayout = root.findViewById(R.id.boxStepSpeak)
 
@@ -77,6 +81,7 @@ class OnboardingDialogController(
         val pbDl: ProgressBar = root.findViewById(R.id.pbOnboardDl)
         val tvDlStatus: TextView = root.findViewById(R.id.tvOnboardDlStatus)
         val btnDownload: Button = root.findViewById(R.id.btnOnboardDownload)
+        val btnImportPack: Button = root.findViewById(R.id.btnOnboardImportPack)
 
         val btnRunSample: Button = root.findViewById(R.id.btnOnboardRunSample)
         val btnNextSpeak: Button = root.findViewById(R.id.btnOnboardNextSpeak)
@@ -98,7 +103,8 @@ class OnboardingDialogController(
     fun show(initialHasReadyModel: Boolean = false) {
         if (dialog?.isShowing == true) return
 
-        selectedPreset = OnboardingPreset.LIGHTWEIGHT_FR
+        val report: DeviceReport = DeviceProbe.probe(activity, models.root)
+        selectedPreset = report.recommendedPreset
         activeDownload = null
         loading = false
 
@@ -106,6 +112,7 @@ class OnboardingDialogController(
         val v = Views(view)
         views = v
 
+        v.tvDeviceTip.text = "本机体检：${report.summaryLine()}\n网盘建议导入「${report.recommendedPack.fileName}」"
         bindPresetCopy(v)
         bindActions(v)
         updateStep(OnboardingFlow.initialStep(initialHasReadyModel))
@@ -140,6 +147,14 @@ class OnboardingDialogController(
         }
     }
 
+    /** 导入离线包成功后，若引导框正停在第 1 步，直接跳进第 2 步「试跑示例」 */
+    fun advanceToSampleIfShowing() {
+        if (!isShowing) return
+        cancelActiveDownload()
+        loading = false
+        updateStep(OnboardingStep.TRY_SAMPLE)
+    }
+
     /** 只收起，不写「已完成」（Activity 销毁时调用是安全的） */
     fun dismiss() {
         cancelActiveDownload()
@@ -166,6 +181,11 @@ class OnboardingDialogController(
         v.cardBilingual.setOnClickListener { selectPreset(OnboardingPreset.BILINGUAL_ZH_FR) }
 
         v.btnDownload.setOnClickListener { onDownloadButton() }
+        v.btnImportPack.visibility = if (onImportPackClick != null) View.VISIBLE else View.GONE
+        v.btnImportPack.setOnClickListener {
+            cancelActiveDownload()
+            onImportPackClick?.invoke()
+        }
 
         v.btnSkip.setOnClickListener {
             cancelActiveDownload()

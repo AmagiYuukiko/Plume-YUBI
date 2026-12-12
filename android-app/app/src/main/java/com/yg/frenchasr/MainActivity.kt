@@ -62,6 +62,7 @@ import com.yg.frenchasr.audio.PlaybackCapture
 import com.yg.frenchasr.cloud.CloudAsrClient
 import com.yg.frenchasr.cloud.FreeTranslate
 import com.yg.frenchasr.cloud.GeminiClient
+import com.yg.frenchasr.cloud.ModelImporter
 import com.yg.frenchasr.cloud.ModelManager
 import com.yg.frenchasr.cloud.OrtMt
 import com.yg.frenchasr.core.AsrSettings
@@ -69,6 +70,8 @@ import com.yg.frenchasr.core.AsrTier
 import com.yg.frenchasr.core.BilingualInteraction
 import com.yg.frenchasr.core.BilingualRouter
 import com.yg.frenchasr.core.ChatSession
+import com.yg.frenchasr.core.DeviceProbe
+import com.yg.frenchasr.core.DeviceReport
 import com.yg.frenchasr.core.DiarizationModels
 import com.yg.frenchasr.core.FinalLine
 import com.yg.frenchasr.core.Fmt
@@ -93,9 +96,11 @@ import com.yg.frenchasr.core.TextNormalize
 import com.yg.frenchasr.core.TierPreset
 import com.yg.frenchasr.core.TranslateTier
 import com.yg.frenchasr.core.Ui
+import com.yg.frenchasr.core.YubiPack
 import com.yg.frenchasr.ui.ChatAdapter
 import com.yg.frenchasr.ui.ChatItem
 import com.yg.frenchasr.ui.InlineModelListController
+import com.yg.frenchasr.ui.ModelImportController
 import com.yg.frenchasr.ui.OnboardingDialogController
 import com.yg.frenchasr.ui.RecordButtonView
 import com.yg.frenchasr.ui.SessionListAdapter
@@ -122,6 +127,9 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private lateinit var engine: SherpaEngine
     private val diarizer = DiarizerEngine()
     private lateinit var models: ModelManager
+    private lateinit var modelImporter: ModelImporter
+    private lateinit var importController: ModelImportController
+    private var deviceReport: DeviceReport? = null
     private lateinit var gemini: GeminiClient
     private lateinit var cloudAsr: CloudAsrClient
     private lateinit var freeTranslate: FreeTranslate
@@ -221,6 +229,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private lateinit var sliderAsrTier: TierSliderView
     private lateinit var tvAsrTierDesc: TextView
     private lateinit var btnAsrTierDownload: TextView
+    private lateinit var tvDeviceProfileSummary: TextView
     private lateinit var rowToggleLocalModels: View
     private lateinit var tvToggleLocalModels: TextView
     private lateinit var containerLocalModels: LinearLayout
@@ -325,6 +334,15 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         sessionStore = SessionStore(File(filesDir, "sessions"))
         engine = SherpaEngine()
         models = ModelManager(this)
+        modelImporter = ModelImporter(this, models.root).apply { cleanupStaleCache() }
+        importController = ModelImportController(
+            activity = this,
+            importer = modelImporter,
+            onImported = { res -> onOfflinePackImported(res) },
+            onRequestPickFile = { pickOfflinePackFile() },
+            onToast = { msg -> toast(msg) }
+        )
+        deviceReport = DeviceProbe.probe(this, models.root)
         fileStreamer = FileStreamer(this)
         gemini = GeminiClient { prefs.geminiKey }
         cloudAsr = CloudAsrClient(
@@ -368,7 +386,12 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             }
         }
 
-        if (OnboardingFlow.shouldShowOnLaunch(
+        val incomingPackUris = extractIncomingPackUris(intent)
+        if (incomingPackUris.isNotEmpty()) {
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) importController.enqueueUris(incomingPackUris)
+            }
+        } else if (OnboardingFlow.shouldShowOnLaunch(
                 onboardingCompleted = prefs.onboardingCompleted,
                 installedModelCount = ModelSpecs.installed(models.root).size,
                 isAutotest = autotest
@@ -387,6 +410,15 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                     applySettingsToUi()
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val uris = extractIncomingPackUris(intent)
+        if (uris.isNotEmpty()) {
+            importController.enqueueUris(uris)
         }
     }
 
@@ -468,6 +500,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         sliderAsrTier = findViewById(R.id.sliderAsrTier)
         tvAsrTierDesc = findViewById(R.id.tvAsrTierDesc)
         btnAsrTierDownload = findViewById(R.id.btnAsrTierDownload)
+        tvDeviceProfileSummary = findViewById(R.id.tvDeviceProfileSummary)
         rowToggleLocalModels = findViewById(R.id.rowToggleLocalModels)
         tvToggleLocalModels = findViewById(R.id.tvToggleLocalModels)
         containerLocalModels = findViewById(R.id.containerLocalModels)
@@ -817,10 +850,21 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             pickAudioFile()
         }
         findViewById<View>(R.id.btnRescanModels).setOnClickListener {
+            refreshDeviceProfileSummary()
             inlineModels.refresh()
             updateModelCard()
             toast("已重新扫描模型目录")
         }
+        findViewById<View>(R.id.btnImportOfflinePack).setOnClickListener {
+            pickOfflinePackFile()
+        }
+        findViewById<View>(R.id.btnDeviceCheck).setOnClickListener {
+            val report = DeviceProbe.probe(this, models.root)
+            deviceReport = report
+            refreshDeviceProfileSummary()
+            importController.showDeviceHealthDialog(report)
+        }
+        refreshDeviceProfileSummary()
 
         btnTestGemini.setOnClickListener { testGemini() }
         findViewById<Button>(R.id.btnClearAll).setOnClickListener { confirmClearFinals() }
@@ -1641,7 +1685,17 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     }
 
     private fun onTranslateTierPicked(tier: TranslateTier) {
-        val picked = TierPreset.translateEngineId(tier)
+        val picked = if (tier == TranslateTier.OFFLINE) {
+            when {
+                ortMt.isInstalled(OrtMt.Engine.OPUS) && !ortMt.isInstalled(OrtMt.Engine.NLLB) ->
+                    FreeTranslateParse.LOCAL_OPUS
+                ortMt.isInstalled(OrtMt.Engine.NLLB) ->
+                    FreeTranslateParse.LOCAL_NLLB
+                else -> FreeTranslateParse.LOCAL_OPUS
+            }
+        } else {
+            TierPreset.translateEngineId(tier)
+        }
         if (picked == settings.translateEngine) {
             updateTierSlidersUi()
             return
@@ -1696,10 +1750,109 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                     updateModelCard()
                     inlineModels.refresh()
                 },
-                onToast = { msg -> toast(msg) }
+                onToast = { msg -> toast(msg) },
+                onImportPackClick = { pickOfflinePackFile() }
             )
         }
         onboarding?.show(initialHasReadyModel)
+    }
+
+    private fun refreshDeviceProfileSummary() {
+        val report = deviceReport ?: DeviceProbe.probe(this, models.root).also { deviceReport = it }
+        if (::tvDeviceProfileSummary.isInitialized) {
+            tvDeviceProfileSummary.text =
+                "本机体检：${report.summaryLine()}\n推荐离线包：${report.recommendedPack.fileName}"
+        }
+    }
+
+    private fun extractIncomingPackUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        val list = ArrayList<Uri>()
+        when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.let { list += it }
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val u = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (u != null) list += u
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val arr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (arr != null) list.addAll(arr)
+            }
+        }
+        return list
+    }
+
+    private fun pickOfflinePackFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        startActivityForResult(intent, REQ_IMPORT_PACK)
+    }
+
+    private fun onOfflinePackImported(res: YubiPack.ImportResult) {
+        deviceReport = DeviceProbe.probe(this, models.root)
+        refreshDeviceProfileSummary()
+        inlineModels.refresh()
+
+        var changed = false
+        val report = deviceReport
+        // 导入了语音识别模型：若当前模型尚未就绪，或刚导入了推荐模型，则自动切换并加载
+        val importedAsr = res.importedAsrIds
+        if (importedAsr.isNotEmpty()) {
+            val currentReady = !settings.model.isCloud && models.status(settings.model).state == ModelManager.State.READY
+            val chosenId = when {
+                !currentReady -> importedAsr.firstOrNull { it == report?.recommendedAsrModelId } ?: importedAsr.first()
+                else -> importedAsr.first()
+            }
+            if (!currentReady || settings.modelId != chosenId) {
+                val recThreads = report?.recommendedThreads ?: settings.threads
+                settings = settings.copy(modelId = chosenId, threads = recThreads).sanitized()
+                changed = true
+            }
+        }
+
+        // 导入了本地离线翻译（OPUS / NLLB）：如果当前处于离线档或未配置云端 Key，自动切到刚导入的合规离线引擎
+        if (res.importedMtIds.isNotEmpty()) {
+            val preferredMt = if (FreeTranslateParse.LOCAL_OPUS in res.importedMtIds) {
+                FreeTranslateParse.LOCAL_OPUS
+            } else {
+                res.importedMtIds.first()
+            }
+            if (settings.translateEngine == FreeTranslateParse.LOCAL_NLLB && !ortMt.isInstalled(OrtMt.Engine.NLLB)) {
+                settings = settings.copy(translateEngine = preferredMt).sanitized()
+                changed = true
+            } else if (!prefs.hasKey() && settings.translateEngine == FreeTranslateParse.GEMINI) {
+                settings = settings.copy(translateEngine = preferredMt).sanitized()
+                changed = true
+            }
+        }
+
+        if (changed) {
+            saveSettings()
+            applySettingsToUi()
+        }
+        updateModelCard()
+        toast(res.message)
+
+        if (importedAsr.isNotEmpty()) {
+            reloadModel { ok ->
+                if (ok) {
+                    onboarding?.advanceToSampleIfShowing()
+                }
+            }
+        }
     }
 
     // ══════════════════════ 模型加载与管线 ══════════════════════
@@ -3111,6 +3264,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         cancelTranslations()
         diarizationJob?.cancel()
         onboarding?.dismiss()
+        if (::importController.isInitialized) importController.dismiss()
         if (::inlineModels.isInitialized) inlineModels.cancelAll()
         stopAllSources()
         stopPipeline()
@@ -3145,6 +3299,17 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         when (requestCode) {
             REQ_FILE -> if (resultCode == RESULT_OK) data?.data?.let { startFileStreaming(it) }
             REQ_PROJ -> if (resultCode == RESULT_OK && data != null) startPlaybackCapture(data) else toast("未授予内录权限")
+            REQ_IMPORT_PACK -> if (resultCode == RESULT_OK && data != null) {
+                val uris = ArrayList<Uri>()
+                data.data?.let { uris += it }
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris += it }
+                    }
+                }
+                if (uris.isNotEmpty()) importController.enqueueUris(uris)
+            }
         }
     }
 
@@ -3171,6 +3336,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         private const val REQ_NOTIFY = 2002
         private const val REQ_FILE = 2010
         private const val REQ_PROJ = 2011
+        private const val REQ_IMPORT_PACK = 2012
 
         /** 说话人分离最多缓存 10 分钟 16 kHz 单声道 PCM（约 38 MB），关闭开关时零开销 */
         private const val MAX_DIARIZATION_SAMPLES = 16000 * 60 * 10
