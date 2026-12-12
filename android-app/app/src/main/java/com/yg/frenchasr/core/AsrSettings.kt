@@ -28,7 +28,11 @@ data class AsrSettings(
     /** 双语双向对话：A 侧 / B 侧各自一种语言，识别后自动互译 */
     val bilingualMode: Boolean = false,
     val bilingualLangA: String = "zh",
-    val bilingualLangB: String = "fr"
+    val bilingualLangB: String = "fr",
+    /** 说话人分离（Speaker Diarization）：0 = 按阈值自动聚类，2..8 = 固定说话人数 */
+    val diarizationEnabled: Boolean = false,
+    val diarizationNumClusters: Int = 0,
+    val diarizationThreshold: Float = 0.5f
 ) {
     val model: ModelSpec get() = ModelSpecs.byId(modelId)
     val kind: ModelKind get() = model.kind
@@ -46,6 +50,8 @@ data class AsrSettings(
         val biA = if (bilingualLangA in LangPolicy.COHERE_LANGS) bilingualLangA else "zh"
         val rawB = if (bilingualLangB in LangPolicy.COHERE_LANGS) bilingualLangB else "fr"
         val biB = if (rawB == biA) { if (biA == "fr") "zh" else "fr" } else rawB
+        val clusters = if (diarizationNumClusters <= 0) 0 else diarizationNumClusters.coerceIn(2, 8)
+        val threshold = if (diarizationThreshold.isNaN()) 0.5f else diarizationThreshold.coerceIn(0.2f, 0.9f)
         return copy(
             modelId = id,
             threads = th,
@@ -63,7 +69,9 @@ data class AsrSettings(
             contextSentences = contextSentences.coerceIn(0, 10),
             proxyUrl = proxyUrl.take(200),
             bilingualLangA = biA,
-            bilingualLangB = biB
+            bilingualLangB = biB,
+            diarizationNumClusters = clusters,
+            diarizationThreshold = threshold
         )
     }
 
@@ -78,7 +86,10 @@ data class AsrSettings(
             "translateEngine" to translateEngine,
             "contextSentences" to contextSentences, "proxyUrl" to proxyUrl,
             "bilingualMode" to bilingualMode, "bilingualLangA" to bilingualLangA,
-            "bilingualLangB" to bilingualLangB
+            "bilingualLangB" to bilingualLangB,
+            "diarizationEnabled" to diarizationEnabled,
+            "diarizationNumClusters" to diarizationNumClusters,
+            "diarizationThreshold" to diarizationThreshold.toDouble()
         )
     )
 
@@ -111,7 +122,10 @@ data class AsrSettings(
                 proxyUrl = s("proxyUrl", ""),
                 bilingualMode = b("bilingualMode", false),
                 bilingualLangA = s("bilingualLangA", "zh"),
-                bilingualLangB = s("bilingualLangB", "fr")
+                bilingualLangB = s("bilingualLangB", "fr"),
+                diarizationEnabled = b("diarizationEnabled", false),
+                diarizationNumClusters = i("diarizationNumClusters", 0),
+                diarizationThreshold = f("diarizationThreshold", 0.5f)
             ).sanitized()
         }
     }

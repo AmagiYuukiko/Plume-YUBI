@@ -19,8 +19,12 @@ import kotlin.concurrent.withLock
  *  - [Engine.OPUS]：opus-mt-fr-en → opus-mt-en-zh 两段级联。合计量化后约 282 MB，句子级 ~1 s。
  *  - [Engine.NLLB]：NLLB-200-distilled-600M 单跳多语（默认 fr→zh）。量化后约 1.1 GB，句级 ~1.5–3 s。
  *
- * 解码是「无 KV-cache 的整序列重算 + 贪心」，配了三条硬约束（重复惩罚 / 句末标点早停 / ASS 标签截断），
- * 因为量化后的 logits 在 EOS 与句号之间很接近，不加约束会一直吐「。。。。」。
+ * 支持两套 decoder 图形态（自动探测，向后兼容）：
+ *  - KV-cache 双 session（`decoder_init.int8.onnx` + `decoder_past.int8.onnx`）：step 0 算初始 self-KV
+ *    与静态 cross-KV，后续每步只喂 `[1, 1]` token，O(L) 解码；
+ *  - 旧版单 session（`decoder.int8.onnx`）：整序列重算回落路径。
+ *
+ * 两种形态共用相同的三条硬约束（近 8 token ÷1.15 重复惩罚 / 句末标点早停 / ASS `{` 截断）与逗号分句策略。
  */
 class OrtMt(private val modelsRoot: File) {
 
@@ -78,12 +82,18 @@ class OrtMt(private val modelsRoot: File) {
     private val opusEnZh get() = File(modelsRoot, "onnx/opus-en-zh")
     private val nllbDir get() = File(modelsRoot, "onnx/nllb-600m")
 
+    private fun hasKvCacheModels(dir: File): Boolean =
+        File(dir, "decoder_init.int8.onnx").exists() && File(dir, "decoder_past.int8.onnx").exists()
+
     private fun stageFiles(dir: File): List<File> {
         val srcBin = File(dir, "spm_source.bin")
         val tgtBin = File(dir, "spm_target.bin")
-        return listOf(
-            File(dir, "encoder.int8.onnx"),
-            File(dir, "decoder.int8.onnx"),
+        val decoders = if (hasKvCacheModels(dir)) {
+            listOf(File(dir, "decoder_init.int8.onnx"), File(dir, "decoder_past.int8.onnx"))
+        } else {
+            listOf(File(dir, "decoder.int8.onnx"))
+        }
+        return listOf(File(dir, "encoder.int8.onnx")) + decoders + listOf(
             if (srcBin.exists()) srcBin else File(dir, "spm_source.json"),
             if (tgtBin.exists()) tgtBin else File(dir, "spm_target.json"),
         )
@@ -92,36 +102,50 @@ class OrtMt(private val modelsRoot: File) {
     private val nllbFiles: List<File>
         get() {
             val bin = File(nllbDir, "nllb_tok.bin")
-            return if (bin.exists()) {
-                listOf(
-                    File(nllbDir, "encoder.int8.onnx"),
-                    File(nllbDir, "decoder.int8.onnx"),
-                    bin,
-                )
+            val tokFiles = if (bin.exists()) {
+                listOf(bin)
             } else {
                 listOf(
-                    File(nllbDir, "encoder.int8.onnx"),
-                    File(nllbDir, "decoder.int8.onnx"),
                     File(nllbDir, "nllb_vocab.txt"),
                     File(nllbDir, "nllb_merges.txt"),
                     File(nllbDir, "nllb_meta.txt"),
                 )
             }
+            val decoders = if (hasKvCacheModels(nllbDir)) {
+                listOf(File(nllbDir, "decoder_init.int8.onnx"), File(nllbDir, "decoder_past.int8.onnx"))
+            } else {
+                listOf(File(nllbDir, "decoder.int8.onnx"))
+            }
+            return listOf(File(nllbDir, "encoder.int8.onnx")) + decoders + tokFiles
         }
 
     private class Stage(
         val enc: OrtSession,
-        val dec: OrtSession,
+        val dec: OrtSession?,
+        val decInit: OrtSession?,
+        val decPast: OrtSession?,
+        val kvPlan: MtDecode.KvCachePlan?,
         val src: SpmUnigram?,
         val tgt: SpmUnigram?,
         val bpe: NllbBpe?,
         val vocabSize: Int,
     ) {
+        val isKvCache: Boolean get() = decInit != null && decPast != null && kvPlan != null
+
         fun close() {
             runCatching { enc.close() }
-            runCatching { dec.close() }
+            runCatching { dec?.close() }
+            runCatching { decInit?.close() }
+            runCatching { decPast?.close() }
         }
     }
+
+    private data class OpenedDecoders(
+        val dec: OrtSession?,
+        val decInit: OrtSession?,
+        val decPast: OrtSession?,
+        val kvPlan: MtDecode.KvCachePlan?,
+    )
 
     fun ensure(engine: Engine, threads: Int = 4): Boolean = lock.withLock {
         if (loaded == engine && loadError == null) return true
@@ -155,21 +179,57 @@ class OrtMt(private val modelsRoot: File) {
         }
     }
 
+    private fun openDecoders(dir: File, opts: OrtSession.SessionOptions): OpenedDecoders {
+        val e = env!!
+        if (hasKvCacheModels(dir)) {
+            val initSess = e.createSession(File(dir, "decoder_init.int8.onnx").absolutePath, opts)
+            try {
+                val pastSess = e.createSession(File(dir, "decoder_past.int8.onnx").absolutePath, opts)
+                try {
+                    val plan = MtDecode.planKvCache(
+                        initOutputs = initSess.outputNames,
+                        pastInputs = pastSess.inputNames,
+                        pastOutputs = pastSess.outputNames,
+                    )
+                    return OpenedDecoders(null, initSess, pastSess, plan)
+                } catch (t: Throwable) {
+                    runCatching { pastSess.close() }
+                    throw t
+                }
+            } catch (t: Throwable) {
+                runCatching { initSess.close() }
+                throw t
+            }
+        }
+        val dec = e.createSession(File(dir, "decoder.int8.onnx").absolutePath, opts)
+        return OpenedDecoders(dec, null, null, null)
+    }
+
     private fun openStage(dir: File, opts: OrtSession.SessionOptions): Stage {
         val e = env!!
         val enc = e.createSession(File(dir, "encoder.int8.onnx").absolutePath, opts)
-        val dec = e.createSession(File(dir, "decoder.int8.onnx").absolutePath, opts)
-        val src = SpmUnigram.loadPreferBinary(File(dir, "spm_source.json"))
-        val tgt = SpmUnigram.loadPreferBinary(File(dir, "spm_target.json"))
-        return Stage(enc, dec, src, tgt, null, tgt.size)
+        try {
+            val decs = openDecoders(dir, opts)
+            val src = SpmUnigram.loadPreferBinary(File(dir, "spm_source.json"))
+            val tgt = SpmUnigram.loadPreferBinary(File(dir, "spm_target.json"))
+            return Stage(enc, decs.dec, decs.decInit, decs.decPast, decs.kvPlan, src, tgt, null, tgt.size)
+        } catch (t: Throwable) {
+            runCatching { enc.close() }
+            throw t
+        }
     }
 
     private fun openNllb(opts: OrtSession.SessionOptions): Stage {
         val e = env!!
         val enc = e.createSession(File(nllbDir, "encoder.int8.onnx").absolutePath, opts)
-        val dec = e.createSession(File(nllbDir, "decoder.int8.onnx").absolutePath, opts)
-        val bpe = NllbBpe.load(nllbDir)
-        return Stage(enc, dec, null, null, bpe, bpe.size)
+        try {
+            val decs = openDecoders(nllbDir, opts)
+            val bpe = NllbBpe.load(nllbDir)
+            return Stage(enc, decs.dec, decs.decInit, decs.decPast, decs.kvPlan, null, null, bpe, bpe.size)
+        } catch (t: Throwable) {
+            runCatching { enc.close() }
+            throw t
+        }
     }
 
     @JvmOverloads
@@ -282,6 +342,38 @@ class OrtMt(private val modelsRoot: File) {
             seq.add(stage.bpe!!.languageId(tgtLang).toLong())
         }
 
+        if (stage.isKvCache) {
+            return runStageKvCache(e, stage, hidden, maskArr, encShape, seq, startId, maxNew, traceHook)
+        }
+        return runStageStateless(e, stage, hidden, maskArr, encShape, seq, startId, maxNew, traceHook)
+    }
+
+    private fun extractLastLogits(tensor: OnnxTensor, reuse: FloatArray?): Pair<FloatArray, Int> {
+        val shape = tensor.info.shape
+        if (shape.isEmpty()) return FloatArray(0) to 0
+        val seqLen = if (shape.size >= 3) shape[1].toInt() else 1
+        val vocabSize = shape.last().toInt()
+        val buf = reuse?.takeIf { it.size == vocabSize } ?: FloatArray(vocabSize)
+        if (seqLen > 0 && vocabSize > 0) {
+            val fb = tensor.floatBuffer
+            fb.position((seqLen - 1) * vocabSize)
+            fb.get(buf, 0, vocabSize)
+        }
+        return buf to vocabSize
+    }
+
+    private fun runStageStateless(
+        e: OrtEnvironment,
+        stage: Stage,
+        hidden: Triple<FloatArray, Int, Int>,
+        maskArr: LongArray,
+        encShape: LongArray,
+        seq: MutableList<Long>,
+        startId: Int,
+        maxNew: Int,
+        traceHook: ((String) -> Unit)?,
+    ): String {
+        val dec = stage.dec!!
         val outputs = ArrayList<Long>(maxNew)
         val singleToken = IntArray(1)
         var logitsBuf: FloatArray? = null
@@ -300,24 +392,14 @@ class OrtMt(private val modelsRoot: File) {
                     val cur = LongArray(seq.size) { seq[it] }
                     val decShape = longArrayOf(1, cur.size.toLong())
                     val (logits, vocab) = OnnxTensor.createTensor(e, LongBuffer.wrap(cur), decShape).use { decInputTensor ->
-                        stage.dec.run(
+                        dec.run(
                             mapOf(
                                 "decoder_input_ids" to decInputTensor,
                                 "encoder_hidden_states" to hiddenTensor,
                                 "encoder_attention_mask" to maskTensor,
                             )
                         ).use { out ->
-                            val t = out[0] as OnnxTensor
-                            val shape = t.info.shape
-                            val seqLen = shape[1].toInt()
-                            val vocabSize = shape[2].toInt()
-                            val buf = logitsBuf?.takeIf { it.size == vocabSize } ?: FloatArray(vocabSize).also { logitsBuf = it }
-                            if (seqLen > 0 && vocabSize > 0) {
-                                val fb = t.floatBuffer
-                                fb.position((seqLen - 1) * vocabSize)
-                                fb.get(buf, 0, vocabSize)
-                            }
-                            buf to vocabSize
+                            extractLastLogits(out[0] as OnnxTensor, logitsBuf).also { logitsBuf = it.first }
                         }
                     }
                     if (vocab <= 0) { stop = "empty"; break }
@@ -341,6 +423,155 @@ class OrtMt(private val modelsRoot: File) {
 
         if (traceHook != null) {
             traceHook("MT_DBG stop=$stop n=${outputs.size}")
+        }
+        return MtDecode.cleanOutput(decodeIds(stage, outputs))
+    }
+
+    /** KV-cache 两阶段解码：step 0 走 decInit，step >= 1 喂单 token + selfKv + 静态 crossKv 走 decPast。 */
+    private fun runStageKvCache(
+        e: OrtEnvironment,
+        stage: Stage,
+        hidden: Triple<FloatArray, Int, Int>,
+        maskArr: LongArray,
+        encShape: LongArray,
+        initSeq: List<Long>,
+        startId: Int,
+        maxNew: Int,
+        traceHook: ((String) -> Unit)?,
+    ): String {
+        if (maxNew <= 0) return ""
+        val decInit = stage.decInit!!
+        val decPast = stage.decPast!!
+        val plan = stage.kvPlan!!
+
+        val outputs = ArrayList<Long>(maxNew)
+        val singleToken = IntArray(1)
+        var logitsBuf: FloatArray? = null
+        var stop = "max"
+        val eos = stage.tgtOrBpeEos()
+
+        fun acceptStepLogits(logits: FloatArray, vocab: Int, step: Int): Int? {
+            if (vocab <= 0) {
+                stop = "empty"
+                return null
+            }
+            val best = MtDecode.applyRepeatPenaltyAndArgmax(logits, outputs, vocab)
+            if (step == 0 && traceHook != null) {
+                val top = MtDecode.top3Indices(logits, vocab)
+                traceHook("MT_DBG step0 top=${top.map { "$it:${"%.3f".format(logits[it])}" }} start=$startId kv=1")
+            }
+            if (best == eos) {
+                stop = "eos"
+                return null
+            }
+            outputs.add(best.toLong())
+            singleToken[0] = best
+            val tokenText = decodeSingle(stage, singleToken)
+            val reason = MtDecode.shouldStopOnToken(tokenText, outputs.size)
+            if (reason != null) {
+                stop = reason.tag
+                return null
+            }
+            return best
+        }
+
+        var initResult: OrtSession.Result? = null
+        var activePastResult: OrtSession.Result? = null
+
+        OnnxTensor.createTensor(
+            e,
+            FloatBuffer.wrap(hidden.first),
+            longArrayOf(1, hidden.second.toLong(), hidden.third.toLong()),
+        ).use { hiddenTensor ->
+            if (traceHook != null) {
+                traceHook("MT_DBG hid len=${hidden.second} dim=${hidden.third} v=${hidden.first.take(3)}")
+            }
+            OnnxTensor.createTensor(e, LongBuffer.wrap(maskArr), encShape).use { maskTensor ->
+                try {
+                    val initArr = LongArray(initSeq.size) { initSeq[it] }
+                    val initShape = longArrayOf(1, initArr.size.toLong())
+                    initResult = OnnxTensor.createTensor(e, LongBuffer.wrap(initArr), initShape).use { decInput ->
+                        decInit.run(
+                            mapOf(
+                                "decoder_input_ids" to decInput,
+                                "encoder_hidden_states" to hiddenTensor,
+                                "encoder_attention_mask" to maskTensor,
+                            )
+                        )
+                    }
+                    val res0 = initResult!!
+                    val initLogitsTensor = res0.get(plan.initLogitsName).orElse(null) as? OnnxTensor
+                        ?: throw IllegalStateException("decoder_init 缺少输出 ${plan.initLogitsName}")
+                    val (logits0, vocab0) = extractLastLogits(initLogitsTensor, logitsBuf).also { logitsBuf = it.first }
+                    val firstBest = acceptStepLogits(logits0, vocab0, 0)
+                    if (firstBest != null && maxNew > 1) {
+                        val crossInputs = HashMap<String, OnnxTensor>(plan.crossBindings.size)
+                        for (b in plan.crossBindings) {
+                            val t = res0.get(b.initOutputName).orElse(null) as? OnnxTensor
+                                ?: throw IllegalStateException("decoder_init 缺少交叉注意力输出 ${b.initOutputName}")
+                            crossInputs[b.pastInputName] = t
+                        }
+                        val selfInputs = HashMap<String, OnnxTensor>(plan.selfBindings.size)
+                        for (b in plan.selfBindings) {
+                            val t = res0.get(b.initOutputName).orElse(null) as? OnnxTensor
+                                ?: throw IllegalStateException("decoder_init 缺少自注意力输出 ${b.initOutputName}")
+                            selfInputs[b.pastInputName] = t
+                        }
+
+                        val stepArr = LongArray(1)
+                        val stepShape = longArrayOf(1, 1)
+                        var lastToken = firstBest.toLong()
+
+                        for (step in 1 until maxNew) {
+                            stepArr[0] = lastToken
+                            val pastInputs = HashMap<String, OnnxTensor>(
+                                2 + (if (plan.needsEncoderHiddenStatesInPast) 1 else 0) +
+                                    crossInputs.size + selfInputs.size
+                            )
+                            pastInputs.putAll(crossInputs)
+                            pastInputs.putAll(selfInputs)
+                            pastInputs["encoder_attention_mask"] = maskTensor
+                            if (plan.needsEncoderHiddenStatesInPast) {
+                                pastInputs["encoder_hidden_states"] = hiddenTensor
+                            }
+
+                            var stepResult: OrtSession.Result? = null
+                            try {
+                                stepResult = OnnxTensor.createTensor(e, LongBuffer.wrap(stepArr), stepShape).use { tokTensor ->
+                                    pastInputs["decoder_input_ids"] = tokTensor
+                                    decPast.run(pastInputs)
+                                }
+                                val pastLogitsTensor = stepResult.get(plan.pastLogitsName).orElse(null) as? OnnxTensor
+                                    ?: throw IllegalStateException("decoder_past 缺少输出 ${plan.pastLogitsName}")
+                                val (logits, vocab) = extractLastLogits(pastLogitsTensor, logitsBuf).also { logitsBuf = it.first }
+                                val best = acceptStepLogits(logits, vocab, step) ?: break
+                                lastToken = best.toLong()
+
+                                for (b in plan.selfBindings) {
+                                    val outName = b.pastOutputName
+                                        ?: throw IllegalStateException("缺少 self-KV 输出映射 ${b.pastInputName}")
+                                    val t = stepResult.get(outName).orElse(null) as? OnnxTensor
+                                        ?: throw IllegalStateException("decoder_past 缺少输出 $outName")
+                                    selfInputs[b.pastInputName] = t
+                                }
+                                val prev = activePastResult
+                                activePastResult = stepResult
+                                stepResult = null
+                                runCatching { prev?.close() }
+                            } finally {
+                                runCatching { stepResult?.close() }
+                            }
+                        }
+                    }
+                } finally {
+                    runCatching { activePastResult?.close() }
+                    runCatching { initResult?.close() }
+                }
+            }
+        }
+
+        if (traceHook != null) {
+            traceHook("MT_DBG stop=$stop n=${outputs.size} kv=1")
         }
         return MtDecode.cleanOutput(decodeIds(stage, outputs))
     }

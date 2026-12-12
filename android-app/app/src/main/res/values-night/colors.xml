@@ -10,10 +10,13 @@
     <color name="bg_surface">#1C1C1F</color>
     <color name="bg_surface_draft">#EB19191C</color>
     <color name="bg_bubble_a">#1C1C1F</color>
-    <color name="bg_bubble_b">#27272D</color>
+    <color name="bg_bubble_b">#222B29</color>
     <color name="bg_bubble_draft_a">#EB19191C</color>
-    <color name="bg_bubble_draft_b">#EB222228</color>
+    <color name="bg_bubble_draft_b">#EB222B29</color>
     <color name="border_bubble">#323238</color>
+    <color name="border_bubble_b">#303D3A</color>
+    <color name="divider_bubble_b">#34423F</color>
+    <color name="shadow_bubble">#26000000</color>
     <color name="bg_pill_muted">#27272B</color>
     <color name="bg_pill_muted_press">#323237</color>
     <color name="scrim_drawer">#80000000</color>

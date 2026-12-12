@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 
 class MtDecodeTest {
@@ -147,6 +148,120 @@ class MtDecodeTest {
             assertEquals("未选择本地引擎", r3.error)
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    private fun buildKvNames(numLayers: Int, includeCrossInPastOut: Boolean = false): Triple<Set<String>, Set<String>, Set<String>> {
+        val initOut = LinkedHashSet<String>().apply { add("logits") }
+        val pastIn = LinkedHashSet<String>().apply {
+            add("decoder_input_ids")
+            add("encoder_attention_mask")
+        }
+        val pastOut = LinkedHashSet<String>().apply { add("logits") }
+        for (layer in 0 until numLayers) {
+            for (kind in listOf("key", "value")) {
+                initOut += "present.$layer.decoder.$kind"
+                initOut += "present.$layer.encoder.$kind"
+                pastIn += "past_key_values.$layer.decoder.$kind"
+                pastIn += "past_key_values.$layer.encoder.$kind"
+                pastOut += "present.$layer.decoder.$kind"
+                if (includeCrossInPastOut) pastOut += "present.$layer.encoder.$kind"
+            }
+        }
+        return Triple(initOut, pastIn, pastOut)
+    }
+
+    @Test
+    fun planKvCacheMapsSelfAndCrossBindingsForMarianAndNllb() {
+        for (layers in listOf(6, 12)) {
+            val (initOut, pastIn, pastOut) = buildKvNames(layers)
+            val plan = MtDecode.planKvCache(initOut, pastIn, pastOut)
+            assertEquals(layers, plan.numLayers)
+            assertEquals(layers * 2, plan.selfBindings.size)
+            assertEquals(layers * 2, plan.crossBindings.size)
+            assertEquals(layers * 4, plan.totalSlots)
+            assertFalse(plan.needsEncoderHiddenStatesInPast)
+
+            for (i in 0 until layers) {
+                val selfKey = plan.selfBindings[i * 2]
+                assertEquals(i, selfKey.layer)
+                assertEquals("decoder", selfKey.role)
+                assertEquals("key", selfKey.kind)
+                assertEquals("present.$i.decoder.key", selfKey.initOutputName)
+                assertEquals("past_key_values.$i.decoder.key", selfKey.pastInputName)
+                assertEquals("present.$i.decoder.key", selfKey.pastOutputName)
+
+                val crossVal = plan.crossBindings[i * 2 + 1]
+                assertEquals(i, crossVal.layer)
+                assertEquals("encoder", crossVal.role)
+                assertEquals("value", crossVal.kind)
+                assertEquals("present.$i.encoder.value", crossVal.initOutputName)
+                assertEquals("past_key_values.$i.encoder.value", crossVal.pastInputName)
+                assertNull(crossVal.pastOutputName)
+            }
+        }
+
+        val (initOut, pastIn, pastOut) = buildKvNames(2, includeCrossInPastOut = true)
+        val withHidden = MtDecode.planKvCache(initOut, pastIn + "encoder_hidden_states", pastOut)
+        assertTrue(withHidden.needsEncoderHiddenStatesInPast)
+        assertEquals("present.0.encoder.key", withHidden.crossBindings[0].pastOutputName)
+    }
+
+    @Test
+    fun planKvCacheRejectsMissingInputsOrIncompleteLayerMappings() {
+        val (initOut, pastIn, pastOut) = buildKvNames(4)
+
+        fun assertFails(block: () -> Unit) {
+            var failed = false
+            try {
+                block()
+            } catch (_: IllegalArgumentException) {
+                failed = true
+            }
+            assertTrue("期望抛出 IllegalArgumentException", failed)
+        }
+
+        assertFails { MtDecode.planKvCache(initOut, pastIn - "decoder_input_ids", pastOut) }
+        assertFails { MtDecode.planKvCache(initOut, pastIn - "encoder_attention_mask", pastOut) }
+        assertFails { MtDecode.planKvCache(initOut - "logits", pastIn, pastOut) }
+        assertFails { MtDecode.planKvCache(initOut, pastIn, pastOut - "logits") }
+        assertFails { MtDecode.planKvCache(initOut, pastIn, pastOut - "present.2.decoder.key") }
+        assertFails { MtDecode.planKvCache(initOut - "present.1.encoder.value", pastIn, pastOut) }
+        assertFails { MtDecode.planKvCache(initOut, pastIn + "past_key_values.9.decoder.key", pastOut) }
+    }
+
+    @Test
+    fun ortMtDetectsBothKvCacheAndLegacyModelLayouts() {
+        val root = Files.createTempDirectory("ortmt-layout").toFile()
+        try {
+            val mt = OrtMt(root)
+            assertFalse(mt.isInstalled(OrtMt.Engine.OPUS))
+            assertFalse(mt.isInstalled(OrtMt.Engine.NLLB))
+
+            // 1. NLLB KV-cache 目录（无旧 decoder.int8.onnx）
+            val nllbDir = File(root, "onnx/nllb-600m").apply { mkdirs() }
+            File(nllbDir, "encoder.int8.onnx").writeText("enc")
+            File(nllbDir, "decoder_init.int8.onnx").writeText("init")
+            File(nllbDir, "nllb_tok.bin").writeText("tok")
+            // 缺 decoder_past.int8.onnx 时未安装
+            assertFalse(mt.isInstalled(OrtMt.Engine.NLLB))
+            File(nllbDir, "decoder_past.int8.onnx").writeText("past")
+            assertTrue(mt.isInstalled(OrtMt.Engine.NLLB))
+            assertEquals(14L, mt.requiredBytes(OrtMt.Engine.NLLB))
+
+            // 2. OPUS 混合：一段 KV-cache + 一段旧版单 decoder
+            val frEn = File(root, "onnx/opus-fr-en").apply { mkdirs() }
+            for (f in listOf("encoder.int8.onnx", "decoder_init.int8.onnx", "decoder_past.int8.onnx", "spm_source.bin", "spm_target.bin")) {
+                File(frEn, f).writeText("a")
+            }
+            val enZh = File(root, "onnx/opus-en-zh").apply { mkdirs() }
+            for (f in listOf("encoder.int8.onnx", "decoder.int8.onnx", "spm_source.json", "spm_target.json")) {
+                File(enZh, f).writeText("bb")
+            }
+            assertTrue(mt.isInstalled(OrtMt.Engine.OPUS))
+            assertEquals(5L + 8L, mt.requiredBytes(OrtMt.Engine.OPUS))
+        } finally {
+            root.deleteRecursively()
         }
     }
 }

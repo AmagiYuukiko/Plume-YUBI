@@ -48,6 +48,41 @@ class LangPolicyTest {
     }
 
     @Test
+    fun zipformerStreamIsAutoDetectWithoutLanguageLock() {
+        assertTrue(LangPolicy.langsFor(ModelKind.ZIPFORMER_STREAM).isEmpty())
+        assertTrue(LangPolicy.quickFor(ModelKind.ZIPFORMER_STREAM).isEmpty())
+        assertFalse(LangPolicy.lockSupported(ModelKind.ZIPFORMER_STREAM))
+
+        val d = LangPolicy.effective(ModelKind.ZIPFORMER_STREAM, lock = true, language = "fr")
+        assertEquals("", d.language)
+        assertFalse(d.lockSupported)
+        assertFalse(d.effectiveForEngine)
+        assertEquals("auto", LangPolicy.badge(ModelKind.ZIPFORMER_STREAM, true, "fr"))
+        assertEquals("auto", LangPolicy.badge(ModelKind.ZIPFORMER_STREAM, false, "zh"))
+
+        val s = AsrSettings(modelId = ModelSpecs.ZIPFORMER_STREAM.id, language = "zh", languageLock = true).sanitized()
+        assertEquals("zipformer-stream", s.modelId)
+        assertEquals(ModelKind.ZIPFORMER_STREAM, s.kind)
+        assertEquals("", s.engineLanguage)
+    }
+
+    @Test
+    fun cloudAsrIsAutoDetectWithoutLanguageLock() {
+        assertTrue(LangPolicy.langsFor(ModelKind.CLOUD).isEmpty())
+        assertFalse(LangPolicy.lockSupported(ModelKind.CLOUD))
+        val d = LangPolicy.effective(ModelKind.CLOUD, lock = true, language = "fr")
+        assertEquals("", d.language)
+        assertFalse(d.lockSupported)
+        assertEquals("auto", LangPolicy.badge(ModelKind.CLOUD, true, "fr"))
+
+        val s = AsrSettings(modelId = ModelSpecs.CLOUD_GEMINI.id, language = "fr", languageLock = true).sanitized()
+        assertEquals(ModelSpecs.CLOUD_GEMINI.id, s.modelId)
+        assertEquals(ModelKind.CLOUD, s.kind)
+        assertTrue(s.model.isCloud)
+        assertEquals("", s.engineLanguage)
+    }
+
+    @Test
     fun blankLanguageFallsBackToFrench() {
         assertEquals("fr", LangPolicy.effective(ModelKind.COHERE, true, "").language)
     }

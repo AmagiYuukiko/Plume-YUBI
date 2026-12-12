@@ -3,6 +3,7 @@
     android:id="@+id/drawerModelsRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/bg_canvas"
     android:focusable="true"
     android:focusableInTouchMode="true"
     android:orientation="vertical">
@@ -234,47 +235,101 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- 区块 2：本地模型 -->
-            <LinearLayout
-                android:layout_width="match_parent"
+            <!-- 区块 2：语音识别档位（滑块选择，底层模型管理默认折叠） -->
+            <TextView
+                style="@style/PlumeSectionTitle"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="@dimen/group_gap"
-                android:layout_marginBottom="@dimen/space_2_5"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:text="识别档位" />
+
+            <LinearLayout
+                style="@style/PlumeCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <com.yg.frenchasr.ui.TierSliderView
+                    android:id="@+id/sliderAsrTier"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
 
                 <TextView
-                    android:layout_width="0dp"
+                    android:id="@+id/tvAsrTierDesc"
+                    style="@style/PlumeCardSub"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="本地模型"
-                    android:textColor="@color/text_primary"
-                    android:textSize="@dimen/fs_section" />
+                    android:layout_marginTop="4dp"
+                    android:text="—" />
 
                 <TextView
-                    android:id="@+id/btnRescanModels"
+                    android:id="@+id/btnAsrTierDownload"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_pill_obsidian"
                     android:clickable="true"
                     android:focusable="true"
-                    android:paddingStart="6dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingStart="12dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="5dp"
+                    android:text="下载并启用此档位"
+                    android:textColor="@color/on_obsidian"
+                    android:textSize="@dimen/fs_micro"
+                    android:visibility="gone" />
+
+                <View
+                    style="@style/PlumeHairline"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="8dp" />
+
+                <LinearLayout
+                    android:id="@+id/rowToggleLocalModels"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
                     android:paddingTop="4dp"
-                    android:paddingEnd="2dp"
-                    android:paddingBottom="4dp"
-                    android:text="重新扫描"
-                    android:textColor="@color/text_muted"
-                    android:textSize="@dimen/fs_caption" />
+                    android:paddingBottom="4dp">
+
+                    <TextView
+                        android:id="@+id/tvToggleLocalModels"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="管理本地模型文件 ▾"
+                        android:textColor="@color/text_muted"
+                        android:textSize="@dimen/fs_caption" />
+
+                    <TextView
+                        android:id="@+id/btnRescanModels"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingStart="8dp"
+                        android:paddingTop="2dp"
+                        android:paddingEnd="2dp"
+                        android:paddingBottom="2dp"
+                        android:text="重新扫描"
+                        android:textColor="@color/text_muted"
+                        android:textSize="@dimen/fs_micro" />
+                </LinearLayout>
             </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/containerLocalModels"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
                 android:clipChildren="false"
                 android:clipToPadding="false"
-                android:orientation="vertical" />
+                android:orientation="vertical"
+                android:visibility="gone" />
 
             <!-- 区块 3：语言与术语 -->
             <TextView
@@ -289,12 +344,14 @@
                 android:layout_height="wrap_content">
 
                 <LinearLayout
+                    android:id="@+id/rowLangLockHeader"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
                     <TextView
+                        android:id="@+id/tvLangLockTitle"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
@@ -353,21 +410,28 @@
                     android:textSize="@dimen/fs_micro"
                     android:visibility="gone" />
 
-                <!-- 推理线程 -->
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_3_5"
-                    android:text="推理线程:"
-                    android:textColor="@color/text_primary"
-                    android:textSize="@dimen/fs_body_s" />
-
+                <!-- 推理线程（仅离线本地模型显示，云端识别自动隐藏） -->
                 <LinearLayout
-                    android:id="@+id/rowThreads"
+                    android:id="@+id/boxThreads"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_2"
-                    android:orientation="horizontal" />
+                    android:layout_marginTop="@dimen/space_3_5"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="推理线程:"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/fs_body_s" />
+
+                    <LinearLayout
+                        android:id="@+id/rowThreads"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_2"
+                        android:orientation="horizontal" />
+                </LinearLayout>
 
                 <!-- 对话提示词 / 热词 -->
                 <LinearLayout

@@ -45,7 +45,9 @@ sealed class ChatItem(val stableId: Long) {
         val speaking: Boolean,
         val wallTime: String,
         val speakerSide: SpeakerSide? = null,
-        val speakerLang: String? = null
+        val speakerLang: String? = null,
+        val headerHint: String? = null,
+        val statusOverride: String? = null
     ) : ChatItem(DRAFT_STABLE_ID)
 
     companion object {
@@ -62,6 +64,18 @@ class ChatAdapter(
     private val items = ArrayList<ChatItem.FinalItem>()
     private var draft: ChatItem.DraftItem? = null
 
+    /**
+     * 是否在双语气泡顶部展示 `A ·` / `B ·` 说话人编号。
+     * 仅当底部存在 A/B 切换按钮（双按钮锁定模式）时展示；自动检测语种的模型隐藏 A/B 按钮，
+     * 气泡头也同步只展示语种名（如「中文 · 11:38」/「11:38 · 法语」），保持界面逻辑一致。
+     */
+    var showSpeakerPrefix: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            notifyDataSetChanged()
+        }
+
     init {
         setHasStableIds(true)
     }
@@ -69,6 +83,15 @@ class ChatAdapter(
     fun isEmpty(): Boolean = items.isEmpty() && draft == null
 
     fun finalLines(): List<FinalLine> = items.map { it.line }
+
+    fun allFinals(): List<ChatItem.FinalItem> = items.toList()
+
+    fun replaceFinals(next: List<ChatItem.FinalItem>) {
+        items.clear()
+        items.addAll(next)
+        draft = null
+        notifyDataSetChanged()
+    }
 
     fun indexOfFinal(lineId: String): Int = items.indexOfFirst { it.line.id == lineId }
 
@@ -86,6 +109,23 @@ class ChatAdapter(
         if (idx < 0) return
         items[idx] = transform(items[idx])
         notifyItemChanged(idx, PAYLOAD_TRANSLATION)
+    }
+
+    /** 按 line.id 原地刷新已有气泡的说话人标签（如 S1 / S2），保留其余状态与译文。 */
+    fun applySpeakerLabels(labeledLines: List<FinalLine>) {
+        if (labeledLines.isEmpty() || items.isEmpty()) return
+        val byId = HashMap<String, String>(labeledLines.size)
+        for (line in labeledLines) {
+            byId[line.id] = line.speakerLabel
+        }
+        for (i in items.indices) {
+            val current = items[i]
+            val nextLabel = byId[current.line.id] ?: continue
+            if (current.line.speakerLabel != nextLabel) {
+                items[i] = current.copy(line = current.line.copy(speakerLabel = nextLabel))
+                notifyItemChanged(i, PAYLOAD_SPEAKER)
+            }
+        }
     }
 
     fun removeFinal(lineId: String) {
@@ -162,17 +202,20 @@ class ChatAdapter(
         if (holder is DraftVH) holder.startAnimations()
     }
 
-    private fun shortLangName(code: String?): String {
-        if (code.isNullOrBlank()) return ""
-        return LangPolicy.label(code).substringBefore(' ').ifBlank { code }
-    }
-
-    private fun formatHeader(wallTime: String, side: SpeakerSide?, langCode: String?): String {
-        if (side == null) return wallTime
-        val langName = shortLangName(langCode)
-        val badge = if (langName.isNotEmpty()) "${side.name} · $langName" else side.name
-        return if (side == SpeakerSide.B) "$wallTime  ·  $badge" else "$badge  ·  $wallTime"
-    }
+    private fun formatHeader(
+        wallTime: String,
+        side: SpeakerSide?,
+        langCode: String?,
+        speakerLabel: String = "",
+        headerHint: String? = null
+    ): String = Companion.formatHeader(
+        wallTime = wallTime,
+        side = side,
+        langCode = langCode,
+        speakerLabel = speakerLabel,
+        showSpeakerPrefix = showSpeakerPrefix,
+        headerHint = headerHint
+    )
 
     /**
      * 按说话人一侧配置气泡的左右对齐、外边距、时间戳对齐与漫画尖角背景。
@@ -190,8 +233,8 @@ class ChatAdapter(
         val key = "${side?.name ?: "SINGLE"}:${if (isDraft) "D" else "F"}"
         val tailW = Ui.dim(ctx, R.dimen.bubble_tail_w)
         val sideInset = Ui.dim(ctx, R.dimen.bubble_side_inset)
-        val baseTimePad = Ui.dp(ctx, 6f)
-        val baseTimePadBottom = Ui.dp(ctx, 5f)
+        val baseTimePad = Ui.dp(ctx, 4f)
+        val baseTimePadBottom = Ui.dp(ctx, 3f)
 
         val gravity = when (side) {
             SpeakerSide.B -> Gravity.END
@@ -200,9 +243,9 @@ class ChatAdapter(
         rowRoot.gravity = gravity
 
         when (side) {
-            SpeakerSide.A -> tvHeader.setPadding(tailW + baseTimePad, 0, baseTimePad, baseTimePadBottom)
-            SpeakerSide.B -> tvHeader.setPadding(baseTimePad, 0, tailW + baseTimePad, baseTimePadBottom)
-            null -> tvHeader.setPadding(baseTimePad, 0, baseTimePad, baseTimePadBottom)
+            SpeakerSide.A -> tvHeader.setPaddingRelative(tailW + baseTimePad, 0, baseTimePad, baseTimePadBottom)
+            SpeakerSide.B -> tvHeader.setPaddingRelative(baseTimePad, 0, tailW + baseTimePad, baseTimePadBottom)
+            null -> tvHeader.setPaddingRelative(baseTimePad, 0, baseTimePad, baseTimePadBottom)
         }
 
         val lp = (card.layoutParams as? LinearLayout.LayoutParams)
@@ -229,18 +272,19 @@ class ChatAdapter(
         }
         card.layoutParams = lp
 
+        val tailSide = when (side) {
+            SpeakerSide.A -> SpeechBubbleDrawable.TailSide.LEFT
+            SpeakerSide.B -> SpeechBubbleDrawable.TailSide.RIGHT
+            null -> SpeechBubbleDrawable.TailSide.NONE
+        }
         if (key != lastKey) {
-            val tailSide = when (side) {
-                SpeakerSide.A -> SpeechBubbleDrawable.TailSide.LEFT
-                SpeakerSide.B -> SpeechBubbleDrawable.TailSide.RIGHT
-                null -> SpeechBubbleDrawable.TailSide.NONE
-            }
             val isSideB = side == SpeakerSide.B
             card.background = if (isDraft) {
                 SpeechBubbleDrawable.draftBubble(ctx, tailSide, isSideB)
             } else {
                 SpeechBubbleDrawable.finalBubble(ctx, tailSide, isSideB)
             }
+            SpeechBubbleDrawable.applyContentPadding(card, tailSide)
             // 带尖角漫画气泡用精致 1dp 描边，避免系统矩形 Outline 投影裁切小箭头；
             // 单语全宽卡片保留原柔和抬升阴影。
             card.elevation = if (!isDraft && side == null) Ui.dim(ctx, R.dimen.elevation_bubble).toFloat() else 0f
@@ -254,6 +298,7 @@ class ChatAdapter(
         private val bubbleCard: LinearLayout = view.findViewById(R.id.bubbleCard)
         private val tvSource: TextView = view.findViewById(R.id.tvSource)
         private val boxTranslation: LinearLayout = view.findViewById(R.id.boxTranslation)
+        private val divBubble: View = view.findViewById(R.id.divBubble)
         private val tvTranslation: TextView = view.findViewById(R.id.tvTranslation)
         private val btnRetryTx: TextView = view.findViewById(R.id.btnRetryTx)
         private var styleKey: String? = null
@@ -262,7 +307,10 @@ class ChatAdapter(
             val ctx = itemView.context
             val side = item.route?.side
             styleKey = applyComicBubbleStyle(rowRoot, tvTime, bubbleCard, side, isDraft = false, lastKey = styleKey)
-            tvTime.text = formatHeader(item.wallTime, side, item.route?.detectedLang)
+            divBubble.setBackgroundColor(
+                Ui.color(ctx, if (side == SpeakerSide.B) R.color.divider_bubble_b else R.color.divider_hairline)
+            )
+            tvTime.text = formatHeader(item.wallTime, side, item.route?.detectedLang, item.line.speakerLabel)
             tvSource.text = item.line.text
 
             val hasTxContent = item.translating ||
@@ -357,8 +405,8 @@ class ChatAdapter(
         fun bind(item: ChatItem.DraftItem) {
             val ctx = itemView.context
             styleKey = applyComicBubbleStyle(rowRoot, tvTime, draftCard, item.speakerSide, isDraft = true, lastKey = styleKey)
-            tvTime.text = formatHeader(item.wallTime, item.speakerSide, item.speakerLang)
-            tvStatus.text = if (item.text.isNotBlank() || item.speaking) {
+            tvTime.text = formatHeader(item.wallTime, item.speakerSide, item.speakerLang, headerHint = item.headerHint)
+            tvStatus.text = item.statusOverride?.takeIf { it.isNotBlank() } ?: if (item.text.isNotBlank() || item.speaking) {
                 ctx.getString(R.string.draft_inferring)
             } else {
                 ctx.getString(R.string.draft_listening)
@@ -374,7 +422,6 @@ class ChatAdapter(
             val sb = SpannableStringBuilder()
             if (latestText.isNotEmpty()) {
                 sb.append(latestText)
-                sb.append(" ")
             }
             val start = sb.length
             sb.append("|")
@@ -406,6 +453,46 @@ class ChatAdapter(
         private const val TYPE_FINAL = 0
         private const val TYPE_DRAFT = 1
         private const val PAYLOAD_TRANSLATION = "tx"
+        private const val PAYLOAD_SPEAKER = "speaker"
         private const val PAYLOAD_DRAFT = "draft"
+
+        private fun shortLangName(code: String?): String {
+            if (code.isNullOrBlank()) return ""
+            return LangPolicy.label(code).substringBefore(' ').ifBlank { code }
+        }
+
+        internal fun formatHeader(
+            wallTime: String,
+            side: SpeakerSide?,
+            langCode: String?,
+            speakerLabel: String = "",
+            showSpeakerPrefix: Boolean = true,
+            headerHint: String? = null
+        ): String {
+            val spk = speakerLabel.trim()
+            if (side == null) {
+                val hint = headerHint?.trim().orEmpty()
+                val parts = ArrayList<String>(3)
+                if (hint.isNotEmpty()) parts.add(hint)
+                if (spk.isNotEmpty()) parts.add(spk)
+                if (wallTime.isNotBlank()) parts.add(wallTime)
+                return parts.joinToString(" · ")
+            }
+            val langName = shortLangName(langCode)
+            val badge = when {
+                showSpeakerPrefix && langName.isNotEmpty() -> "${side.name} · $langName"
+                showSpeakerPrefix -> side.name
+                langName.isNotEmpty() -> langName
+                else -> side.name
+            }
+            if (spk.isEmpty()) {
+                return if (side == SpeakerSide.B) "$wallTime · $badge" else "$badge · $wallTime"
+            }
+            return if (side == SpeakerSide.B) {
+                "$wallTime · $badge · $spk"
+            } else {
+                "$badge · $spk · $wallTime"
+            }
+        }
     }
 }

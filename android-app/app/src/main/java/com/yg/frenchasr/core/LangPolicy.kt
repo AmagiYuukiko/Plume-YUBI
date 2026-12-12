@@ -1,6 +1,6 @@
 package com.yg.frenchasr.core
 
-enum class ModelKind { COHERE, WHISPER, CANARY, QWEN }
+enum class ModelKind { COHERE, WHISPER, CANARY, QWEN, ZIPFORMER_STREAM, CLOUD }
 
 /** 一次推理真正要传给引擎的语言参数 */
 data class LangDecision(
@@ -15,7 +15,8 @@ data class LangDecision(
  *  - Cohere：原生必须指定语言，恒锁定，忽略开关；
  *  - Whisper：开关打开→锁定到所选语言，关闭→自动检测；
  *  - Canary：四语（法/英/西/德）构建期锁定，不支持自动检测；
- *  - Qwen3：原生自动检测，开关无效。
+ *  - Qwen3：原生自动检测，开关无效；
+ *  - Zipformer 流式：中/英双语在线流式模型，原生自动检测，不支持锁语言。
  */
 object LangPolicy {
 
@@ -33,7 +34,7 @@ object LangPolicy {
         ModelKind.COHERE -> COHERE_LANGS
         ModelKind.WHISPER -> COHERE_LANGS
         ModelKind.CANARY -> CANARY_LANGS
-        ModelKind.QWEN -> emptyList()
+        ModelKind.QWEN, ModelKind.ZIPFORMER_STREAM, ModelKind.CLOUD -> emptyList()
     }
 
     /** 快捷 chip：跟模型支持的语言取交集，不够三条就用模型自己的前两个 */
@@ -64,7 +65,7 @@ object LangPolicy {
 
     fun lockSupported(kind: ModelKind): Boolean = when (kind) {
         ModelKind.COHERE, ModelKind.WHISPER, ModelKind.CANARY -> true
-        ModelKind.QWEN -> false
+        ModelKind.QWEN, ModelKind.ZIPFORMER_STREAM, ModelKind.CLOUD -> false
     }
 
     fun effective(kind: ModelKind, lock: Boolean, language: String): LangDecision {
@@ -104,6 +105,18 @@ object LangPolicy {
             ModelKind.QWEN -> LangDecision(
                 language = "",
                 note = "Qwen3-ASR 原生不支持锁定语言（纯自动检测）",
+                lockSupported = false,
+                effectiveForEngine = false
+            )
+            ModelKind.ZIPFORMER_STREAM -> LangDecision(
+                language = "",
+                note = "Zipformer 流式档原生自动识别中 / 英双语（不支持锁定语言）",
+                lockSupported = false,
+                effectiveForEngine = false
+            )
+            ModelKind.CLOUD -> LangDecision(
+                language = "",
+                note = "云端线上识别自动判断语种，无需手动锁定语言",
                 lockSupported = false,
                 effectiveForEngine = false
             )

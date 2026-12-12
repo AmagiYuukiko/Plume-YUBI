@@ -36,3 +36,8 @@ __pycache__/
 *.pyc
 .venv/
 samples/*.tmp
+
+# ---- iOS SwiftPM / Xcode 构建缓存与外部二进制框架 ----
+ios-app/.build/
+ios-app/.swiftpm/
+ios-app/Frameworks/

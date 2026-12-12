@@ -101,8 +101,8 @@ object TextNormalize {
         if (s.isEmpty()) return ""
         val lang = baseLang(language)
 
-        // Cohere 自带 usePunct：只许做安全空白清理，绝不加/改标点
-        if (kind == ModelKind.COHERE) return cohereSafe(s, lang)
+        // Cohere 自带 usePunct、云端识别自带完整标点：只许做安全空白清理，绝不加/改标点
+        if (kind == ModelKind.COHERE || kind == ModelKind.CLOUD) return cohereSafe(s, lang)
 
         val cjkDominant = isCjkDominant(s, language)
 

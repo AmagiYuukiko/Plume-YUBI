@@ -35,6 +35,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean(KEY_CLOUD_CONSENT, false)
         set(value) = sp.edit().putBoolean(KEY_CLOUD_CONSENT, value).apply()
 
+    /** 云端语音识别（音频片段上传）隐私确认是否已通过（默认 false） */
+    var cloudAsrConsented: Boolean
+        get() = sp.getBoolean(KEY_CLOUD_ASR_CONSENT, false)
+        set(value) = sp.edit().putBoolean(KEY_CLOUD_ASR_CONSENT, value).apply()
+
     /** 首次启动三步引导是否已完成或跳过（默认 false） */
     var onboardingCompleted: Boolean
         get() = sp.getBoolean(KEY_ONBOARDING_DONE, false)
@@ -54,6 +59,7 @@ class Prefs(ctx: Context) {
         private const val KEY_GEMINI = "gemini_api_key"
         private const val KEY_GEMINI_SAVE = "gemini_key_saved"
         private const val KEY_CLOUD_CONSENT = "cloud_translate_consented"
+        private const val KEY_CLOUD_ASR_CONSENT = "cloud_asr_consented"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
     }
 }

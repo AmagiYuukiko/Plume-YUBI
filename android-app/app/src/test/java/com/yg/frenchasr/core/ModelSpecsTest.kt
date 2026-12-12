@@ -67,12 +67,46 @@ class ModelSpecsTest {
         val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" +
             ModelSpecs.WHISPER.dirName + ".tar.bz2"
         assertTrue(url.endsWith("sherpa-onnx-whisper-turbo.tar.bz2"))
-        assertEquals(4, ModelSpecs.all.size)
+        assertEquals(5, ModelSpecs.all.size)
         assertEquals("cohere-2b", ModelSpecs.DEFAULT_ID)
         assertTrue(ModelSpecs.lockSupported("whisper-turbo"))
         assertTrue(!ModelSpecs.lockSupported("qwen3-asr"))
+        assertTrue(!ModelSpecs.lockSupported("zipformer-stream"))
+        assertTrue(ModelSpecs.ZIPFORMER_STREAM.streaming)
+        assertTrue(ModelSpecs.all.filter { it.streaming } == listOf(ModelSpecs.ZIPFORMER_STREAM))
         assertTrue(ModelSpecs.CANARY.sizeText().contains("147"))
         assertTrue(ModelSpecs.QWEN.promptText().contains("热词"))
+    }
+
+    @Test
+    fun zipformerStreamAcceptsInt8AndFp32FallbackAndRejectsPartial() {
+        val root = tmp.newFolder("models_stream_int8")
+        val dir = File(root, ModelSpecs.ZIPFORMER_STREAM.dirName).apply { mkdirs() }
+        for (f in listOf(
+            "encoder-epoch-99-avg-1.int8.onnx",
+            "decoder-epoch-99-avg-1.int8.onnx",
+            "joiner-epoch-99-avg-1.int8.onnx",
+        )) {
+            File(dir, f).writeText("x")
+        }
+        assertNull(ModelSpecs.ZIPFORMER_STREAM.resolve(root))
+        File(dir, "tokens.txt").writeText("x")
+        assertNotNull(ModelSpecs.ZIPFORMER_STREAM.resolve(root))
+
+        val fp32Root = tmp.newFolder("models_stream_fp32")
+        val fp32Dir = File(fp32Root, ModelSpecs.ZIPFORMER_STREAM.dirName).apply { mkdirs() }
+        for (f in listOf(
+            "encoder-epoch-99-avg-1.onnx",
+            "decoder-epoch-99-avg-1.onnx",
+            "joiner-epoch-99-avg-1.onnx",
+            "tokens.txt",
+        )) {
+            File(fp32Dir, f).writeText("x")
+        }
+        assertNotNull(ModelSpecs.ZIPFORMER_STREAM.resolve(fp32Root))
+        val resolved = ModelSpecs.resolveStreamingFiles(fp32Dir)
+        assertNotNull(resolved)
+        assertEquals("encoder-epoch-99-avg-1.onnx", resolved!!.encoder.name)
     }
 
     /** 给朋友看的四条特点文案必须齐全，且能据此选择（体积/内存/能力） */
