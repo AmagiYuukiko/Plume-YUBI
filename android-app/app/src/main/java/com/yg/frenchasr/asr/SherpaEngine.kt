@@ -1,6 +1,8 @@
 package com.yg.frenchasr.asr
 
 import android.content.res.AssetManager
+import com.k2fsa.sherpa.onnx.EndpointConfig
+import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineCanaryModelConfig
 import com.k2fsa.sherpa.onnx.OfflineCohereTranscribeModelConfig
@@ -9,12 +11,18 @@ import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import com.yg.frenchasr.core.ModelKind
 import com.yg.frenchasr.core.ModelSpec
 import com.yg.frenchasr.core.ModelSpecs
+import com.yg.frenchasr.core.StreamingModelFiles
 import java.io.File
 
 /** 单次离线推理结果：文本、耗时（ms）、模型识别出的语种码（如支持）。 */
@@ -24,14 +32,22 @@ data class TranscribeResult(
     val detectedLang: String = ""
 )
 
+/** 单次在线流式推理结果：当前累积文本、是否命中端点、本次步进耗时（ms）。 */
+data class OnlineStepResult(
+    val text: String,
+    val isEndpoint: Boolean,
+    val ms: Long
+)
+
 /**
- * 真正的推理引擎：持有 OfflineRecognizer，串行化所有推理调用。
+ * 真正的推理引擎：双轨持有 OfflineRecognizer / OnlineRecognizer，串行化所有推理调用。
  * 切换模型时先 release() 旧实例再建新实例，避免 2~3.5GB 的旧模型和新的叠加导致 OOM。
  */
 class SherpaEngine {
 
     private val lock = Any()
     private var recognizer: OfflineRecognizer? = null
+    private var onlineRecognizer: OnlineRecognizer? = null
 
     @Volatile var spec: ModelSpec? = null; private set
     @Volatile var threads: Int = 4; private set
@@ -43,7 +59,8 @@ class SherpaEngine {
     @Volatile var inferences: Int = 0; private set
     @Volatile var lastSwitch: String = ""; private set
 
-    val ready: Boolean get() = recognizer != null
+    val ready: Boolean get() = recognizer != null || onlineRecognizer != null
+    val isStreaming: Boolean get() = onlineRecognizer != null
 
     /** 语言/热词支持情况（用于 UI 提示） */
     fun promptSupport(): String = spec?.promptSupport ?: "none"
@@ -65,9 +82,9 @@ class SherpaEngine {
     ): Boolean {
         val target = ModelSpecs.byIdOrNull(modelId) ?: return fail("未知模型 $modelId")
         val dir = target.resolve(modelsRoot) ?: return fail("模型未安装：${target.label}")
-        if (!needsRebuild(recognizer != null, spec?.id, this.threads, this.language, target, threads, language)) {
+        if (!needsRebuild(ready, spec?.id, this.threads, this.language, target, threads, language)) {
             synchronized(lock) {
-                if (!needsRebuild(recognizer != null, spec?.id, this.threads, this.language, target, threads, language)) {
+                if (!needsRebuild(ready, spec?.id, this.threads, this.language, target, threads, language)) {
                     this.language = language
                     this.hotwords = hotwords
                     loadError = null
@@ -78,14 +95,16 @@ class SherpaEngine {
 
         synchronized(lock) {
             // 先释放旧模型，再加载新模型
-            runCatching { recognizer?.release() }
-            recognizer = null
+            releaseRecognizersLocked()
             System.gc()
             val t0 = System.currentTimeMillis()
             loadError = null
             try {
-                val rec = build(target, dir, threads, language, hotwords, assetManager)
-                recognizer = rec
+                if (target.streaming) {
+                    onlineRecognizer = buildOnline(target, dir, threads)
+                } else {
+                    recognizer = build(target, dir, threads, language, hotwords, assetManager)
+                }
                 spec = target
                 this.threads = threads
                 this.language = language
@@ -192,6 +211,12 @@ class SherpaEngine {
                     provider = "cpu"
                 )
             }
+
+            ModelKind.ZIPFORMER_STREAM ->
+                throw IllegalStateException("流式模型 ${spec.id} 必须走 buildOnline()")
+
+            ModelKind.CLOUD ->
+                throw IllegalStateException("云端模型 ${spec.id} 不走本地 SherpaEngine")
         }
 
         val recCfg = OfflineRecognizerConfig(
@@ -203,6 +228,98 @@ class SherpaEngine {
         // 关键：模型文件全部在外部私有目录（绝对路径），必须传 null；
         // 若传了 AssetManager，sherpa-onnx 的 ReadFile 会走 AAsset 分支直接失败并 exit(255)。
         return OfflineRecognizer(null, recCfg)
+    }
+
+    private fun buildOnline(
+        spec: ModelSpec,
+        dir: File,
+        threads: Int
+    ): OnlineRecognizer {
+        val files = resolveStreamingFiles(dir)
+            ?: throw IllegalStateException("流式模型文件不完整：${spec.id} @ ${dir.absolutePath}")
+        val transducer = OnlineTransducerModelConfig(
+            encoder = files.encoder.absolutePath,
+            decoder = files.decoder.absolutePath,
+            joiner = files.joiner.absolutePath
+        )
+        val modelConfig = OnlineModelConfig(
+            transducer = transducer,
+            tokens = files.tokens.absolutePath,
+            numThreads = threads,
+            debug = false,
+            provider = "cpu"
+        )
+        val endpointConfig = EndpointConfig(
+            rule1 = EndpointRule(false, 2.4f, 0f),
+            rule2 = EndpointRule(true, 1.2f, 0f),
+            rule3 = EndpointRule(false, 0f, 20f)
+        )
+        val recCfg = OnlineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = ONLINE_SAMPLE_RATE, featureDim = 80),
+            modelConfig = modelConfig,
+            endpointConfig = endpointConfig,
+            enableEndpoint = true,
+            decodingMethod = "greedy_search",
+            maxActivePaths = 4
+        )
+        // 关键：必须传 null，否则 sherpa-onnx 走 AssetManager 分支并 exit(255)（见 PITFALLS #1）
+        return OnlineRecognizer(null, recCfg)
+    }
+
+    /** 创建在线流式解码流；未就绪或非流式模型时返回 null。 */
+    fun createOnlineStream(): OnlineStream? = synchronized(lock) {
+        onlineRecognizer?.createStream("")
+    }
+
+    /** 喂入 16kHz float 切片并步进流式解码，返回当前累积文本、端点状态及本次耗时。 */
+    fun stepOnline(
+        stream: OnlineStream,
+        samples: FloatArray,
+        sampleRate: Int = ONLINE_SAMPLE_RATE
+    ): OnlineStepResult = synchronized(lock) {
+        val rec = onlineRecognizer ?: return OnlineStepResult("", false, 0L)
+        if (samples.isEmpty()) return OnlineStepResult("", false, 0L)
+        val t0 = System.currentTimeMillis()
+        stream.acceptWaveform(samples, sampleRate)
+        while (rec.isReady(stream)) {
+            rec.decode(stream)
+        }
+        val res = rec.getResult(stream)
+        val endpoint = rec.isEndpoint(stream)
+        if (endpoint) inferences++
+        OnlineStepResult(
+            text = res.text.trim(),
+            isEndpoint = endpoint,
+            ms = System.currentTimeMillis() - t0
+        )
+    }
+
+    /** 流式尾段定稿：补 0.3s 尾静音 → inputFinished → 解码残余帧 → 取最终文本 → reset 流。 */
+    fun flushOnline(stream: OnlineStream): OnlineStepResult = synchronized(lock) {
+        val rec = onlineRecognizer ?: return OnlineStepResult("", false, 0L)
+        val t0 = System.currentTimeMillis()
+        stream.acceptWaveform(FloatArray(TAIL_SILENCE_SAMPLES), ONLINE_SAMPLE_RATE)
+        stream.inputFinished()
+        while (rec.isReady(stream)) {
+            rec.decode(stream)
+        }
+        val res = rec.getResult(stream)
+        val text = res.text.trim()
+        val endpoint = rec.isEndpoint(stream)
+        rec.reset(stream)
+        if (text.isNotEmpty()) inferences++
+        OnlineStepResult(
+            text = text,
+            isEndpoint = endpoint,
+            ms = System.currentTimeMillis() - t0
+        )
+    }
+
+    /** 重置流式解码状态（命中端点或外部 reset 时调用）。 */
+    fun resetOnline(stream: OnlineStream) {
+        synchronized(lock) {
+            onlineRecognizer?.reset(stream)
+        }
     }
 
     /**
@@ -218,6 +335,28 @@ class SherpaEngine {
     ): TranscribeResult {
         if (samples.isEmpty()) return TranscribeResult("", 0L)
         return synchronized(lock) {
+            val online = onlineRecognizer
+            if (recognizer == null && online != null) {
+                val t0 = System.currentTimeMillis()
+                val stream = online.createStream("")
+                return@synchronized try {
+                    stream.acceptWaveform(samples, ONLINE_SAMPLE_RATE)
+                    stream.acceptWaveform(FloatArray(TAIL_SILENCE_SAMPLES), ONLINE_SAMPLE_RATE)
+                    stream.inputFinished()
+                    while (online.isReady(stream)) {
+                        online.decode(stream)
+                    }
+                    val res = online.getResult(stream)
+                    inferences++
+                    TranscribeResult(
+                        text = res.text.trim(),
+                        ms = System.currentTimeMillis() - t0,
+                        detectedLang = ""
+                    )
+                } finally {
+                    runCatching { stream.release() }
+                }
+            }
             val rec = recognizer ?: return TranscribeResult("", 0L)
             val kind = spec?.kind
             val t0 = System.currentTimeMillis()
@@ -263,11 +402,17 @@ class SherpaEngine {
 
     fun release() {
         synchronized(lock) {
-            runCatching { recognizer?.release() }
-            recognizer = null
-            spec = null
+            releaseRecognizersLocked()
             hotwords = ""
         }
+    }
+
+    private fun releaseRecognizersLocked() {
+        runCatching { recognizer?.release() }
+        runCatching { onlineRecognizer?.release() }
+        recognizer = null
+        onlineRecognizer = null
+        spec = null
     }
 
     /** VAD 实例（每次开始采集新建，Vad 内部有状态） */
@@ -292,10 +437,18 @@ class SherpaEngine {
     }
 
     companion object {
+        const val ONLINE_SAMPLE_RATE = 16000
+        const val TAIL_SILENCE_SAMPLES = 4800 // 0.3s @ 16kHz
+
+        /** 解析流式模型目录中的 encoder / decoder / joiner / tokens.txt（纯函数，便于单测）。 */
+        internal fun resolveStreamingFiles(dir: File): StreamingModelFiles? =
+            ModelSpecs.resolveStreamingFiles(dir)
+
         /**
-         * 判断配置变更是否需要重建 OfflineRecognizer（纯逻辑，便于 JVM 单测）。
+         * 判断配置变更是否需要重建识别器（纯逻辑，便于 JVM 单测）。
          * - Cohere / Whisper 语言、Qwen 热词均走 per-stream setOption，无需重建；
          * - Canary 语言是构建期参数（srcLang/tgtLang），改语言必须重建；
+         * - Zipformer 流式只看模型与线程数；
          * - 模型或线程数变化，或尚未创建 recognizer 时必须重建。
          */
         internal fun needsRebuild(
@@ -313,7 +466,7 @@ class SherpaEngine {
 
         /**
          * 构建期语种参数（纯逻辑，便于 JVM 单测）。
-         * - Whisper / Qwen3：恒为 `""`（Whisper 是自动检测；Qwen 构建期不接语言）；
+         * - Whisper / Qwen3 / Zipformer 流式：恒为 `""`（自动检测或不接语言）；
          * - Cohere：必须显式语言，空则回落 `fr`；
          * - Canary：srcLang = tgtLang，空则回落 `fr`。
          *
@@ -322,7 +475,7 @@ class SherpaEngine {
          * 双语自动检测和取消锁语言都会永远卡在法语。
          */
         internal fun buildTimeLanguage(kind: ModelKind, language: String): String = when (kind) {
-            ModelKind.WHISPER, ModelKind.QWEN -> ""
+            ModelKind.WHISPER, ModelKind.QWEN, ModelKind.ZIPFORMER_STREAM, ModelKind.CLOUD -> ""
             ModelKind.COHERE, ModelKind.CANARY -> language.trim().ifBlank { "fr" }
         }
 

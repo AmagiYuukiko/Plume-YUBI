@@ -68,6 +68,7 @@ class InlineModelListController(
         "whisper-turbo" -> "Whisper-Large-v3"
         "qwen3-asr" -> "Qwen3-ASR"
         "cohere-2b" -> "Cohere-Transcribe"
+        "zipformer-stream" -> "Zipformer-流式"
         else -> spec.short
     }
 

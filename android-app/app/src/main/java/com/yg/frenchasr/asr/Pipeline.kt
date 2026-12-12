@@ -4,6 +4,7 @@ import com.k2fsa.sherpa.onnx.Vad
 import com.yg.frenchasr.audio.Dsp
 import com.yg.frenchasr.core.AsrSettings
 import com.yg.frenchasr.core.Fmt
+import com.yg.frenchasr.core.ModelKind
 import com.yg.frenchasr.core.SpeakerSide
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -39,19 +40,51 @@ private class SherpaVadAdapter(private val vad: Vad) : VadAdapter {
     override fun reset() = vad.reset()
 }
 
+internal interface OnlineStreamHandle {
+    fun step(samples: FloatArray): OnlineStepResult
+    fun flush(): OnlineStepResult
+    fun reset()
+    fun release()
+}
+
+internal interface OnlineAdapter {
+    fun open(): OnlineStreamHandle?
+}
+
+private class SherpaOnlineAdapter(private val engine: SherpaEngine) : OnlineAdapter {
+    override fun open(): OnlineStreamHandle? {
+        val stream = engine.createOnlineStream() ?: return null
+        return object : OnlineStreamHandle {
+            override fun step(samples: FloatArray): OnlineStepResult = engine.stepOnline(stream, samples)
+            override fun flush(): OnlineStepResult = engine.flushOnline(stream)
+            override fun reset() = engine.resetOnline(stream)
+            override fun release() {
+                runCatching { stream.release() }
+            }
+        }
+    }
+}
+
 /**
  * 双轨准实时管线：
- *  - Silero VAD 切段；
- *  - 轨道 1：说话期间每隔 interval 用当前缓存刷草稿（上次推理未完成则跳过本次 tick）；
- *  - 轨道 2：VAD 吐出一个完整语音段（或手动 flush）时做一次定稿推理。
+ *  - 离线模型：Silero VAD 切段 + 定时草稿预览 + 定稿推理；
+ *  - 流式模型：音频切片直通单线程 worker 步进 OnlineStream，文本变化立即刷草稿，命中端点或 flush 定稿。
  * 推理全部丢到单线程 worker 串行执行，绝不阻塞采集线程。
  */
 class Pipeline internal constructor(
     private val vadAdapter: VadAdapter,
     private val settings: AsrSettings,
     private val listener: Listener,
+    private val onlineAdapter: OnlineAdapter?,
     private val transcribeFn: (FloatArray, String?) -> TranscribeResult
 ) {
+    internal constructor(
+        vadAdapter: VadAdapter,
+        settings: AsrSettings,
+        listener: Listener,
+        transcribeFn: (FloatArray, String?) -> TranscribeResult
+    ) : this(vadAdapter, settings, listener, null, transcribeFn)
+
     constructor(
         engine: SherpaEngine,
         vad: Vad,
@@ -61,7 +94,22 @@ class Pipeline internal constructor(
         vadAdapter = SherpaVadAdapter(vad),
         settings = settings,
         listener = listener,
+        onlineAdapter = if (engine.isStreaming) SherpaOnlineAdapter(engine) else null,
         transcribeFn = { samples, lang -> engine.transcribeDetailed(samples, lang) }
+    )
+
+    /** 联网云端识别模式：复用本地 Silero VAD 切句，整句交由云端回调转写（不启动 500ms 轮询预览）。 */
+    constructor(
+        vad: Vad,
+        settings: AsrSettings,
+        listener: Listener,
+        transcribeFn: (FloatArray, String?) -> TranscribeResult
+    ) : this(
+        vadAdapter = SherpaVadAdapter(vad),
+        settings = settings,
+        listener = listener,
+        onlineAdapter = null,
+        transcribeFn = transcribeFn
     )
 
     interface Listener {
@@ -85,6 +133,8 @@ class Pipeline internal constructor(
 
         fun onLevel(level: Float, speaking: Boolean)
         fun onInfo(msg: String)
+        /** 正在进行整句定稿推理（如云端上传识别）时回调，便于 UI 显示即时进度提示。 */
+        fun onFinalPending(pending: Boolean) {}
     }
 
     /** 双语双按钮模式下可动态指定本句识别语种；null 表示沿用引擎默认配置。 */
@@ -112,6 +162,10 @@ class Pipeline internal constructor(
     private var worker: ExecutorService? = null
     private var previewer: ScheduledExecutorService? = null
     private var running = false
+    @Volatile private var onlineStream: OnlineStreamHandle? = null
+    private var streamProcessedSamples = 0L
+    private var streamSegStartSample = 0L
+    private var lastStreamText = ""
 
     private val minPreviewSamples = (settings.minPreviewSec * SAMPLE_RATE).toInt().coerceAtLeast(3200)
 
@@ -119,7 +173,15 @@ class Pipeline internal constructor(
         if (running) return
         running = true
         worker = Executors.newSingleThreadExecutor { r -> Thread(r, "asr-worker").apply { isDaemon = true } }
-        if (settings.rollingPreview) {
+        if (onlineAdapter != null) {
+            onlineStream = onlineAdapter.open()
+            streamProcessedSamples = 0L
+            streamSegStartSample = 0L
+            lastStreamText = ""
+            // 流式模型由 stepOnline 直接在文本变化时触发 onDraft，不启动 500ms 定时轮询
+            return
+        }
+        if (settings.rollingPreview && settings.kind != ModelKind.CLOUD) {
             val ex = Executors.newSingleThreadScheduledExecutor { r ->
                 Thread(r, "asr-preview").apply { isDaemon = true }
             }
@@ -139,6 +201,53 @@ class Pipeline internal constructor(
         val f = Dsp.pcm16ToFloat(pcm)
         var peak = 0.0f
         for (v in f) { val a = Math.abs(v); if (a > peak) peak = a }
+
+        if (onlineAdapter != null) {
+            totalSamples.addAndGet(pcm.size.toLong())
+            val nowSpeaking = peak > STREAM_SPEECH_PEAK_THRESHOLD
+            speaking.set(nowSpeaking)
+            val ex = worker
+            if (ex != null && running && onlineStream != null) {
+                val capturedSide = speakerSide
+                runCatching {
+                    ex.submit {
+                        val s = onlineStream ?: return@submit
+                        try {
+                            val res = s.step(f)
+                            streamProcessedSamples += f.size
+                            val segDurSec = (streamProcessedSamples - streamSegStartSample)
+                                .coerceAtLeast(0L) / SAMPLE_RATE.toDouble()
+                            if (!res.isEndpoint && !suppressPreview &&
+                                res.text.isNotEmpty() && res.text != lastStreamText
+                            ) {
+                                lastStreamText = res.text
+                                listener.onDraft(res.text, res.ms, segDurSec)
+                            }
+                            if (res.isEndpoint) {
+                                val startSec = streamSegStartSample / SAMPLE_RATE.toDouble()
+                                val endSec = streamProcessedSamples / SAMPLE_RATE.toDouble()
+                                if (res.text.isNotBlank()) {
+                                    dispatchFinal(
+                                        listener,
+                                        TranscribeResult(res.text, res.ms, ""),
+                                        startSec,
+                                        endSec,
+                                        capturedSide
+                                    )
+                                }
+                                s.reset()
+                                lastStreamText = ""
+                                streamSegStartSample = streamProcessedSamples
+                            }
+                        } catch (t: Throwable) {
+                            listener.onInfo("stream 失败：${t.message}")
+                        }
+                    }
+                }
+            }
+            listener.onLevel(peak, nowSpeaking)
+            return
+        }
 
         vadAdapter.acceptWaveform(f)
         totalSamples.addAndGet(pcm.size.toLong())
@@ -173,7 +282,8 @@ class Pipeline internal constructor(
         // 等它跑完可能用户已经切到另一侧；用快照才能保证音频归属不串台。
         val activeLanguageOverride = languageOverride
         val capturedSide = speakerSide
-        pendingFinals.incrementAndGet()
+        val pendingCount = pendingFinals.incrementAndGet()
+        if (pendingCount == 1) listener.onFinalPending(true)
         val endSec = startSec + samples.size / SAMPLE_RATE.toDouble()
         try {
             ex.submit {
@@ -183,15 +293,20 @@ class Pipeline internal constructor(
                 } catch (t: Throwable) {
                     listener.onInfo("final 失败：${t.message}")
                 } finally {
-                    pendingFinals.decrementAndGet()
+                    if (pendingFinals.decrementAndGet() <= 0) {
+                        listener.onFinalPending(false)
+                    }
                 }
             }
         } catch (_: Throwable) {
-            pendingFinals.decrementAndGet()
+            if (pendingFinals.decrementAndGet() <= 0) {
+                listener.onFinalPending(false)
+            }
         }
     }
 
     internal fun tickPreview() {
+        if (onlineAdapter != null) return
         if (suppressPreview) return
         if (!canRunPreview(running, speaking.get(), previewBusy.get(), pendingFinals.get(), suppressPreview)) return
         val snapshot: FloatArray
@@ -221,8 +336,41 @@ class Pipeline internal constructor(
         }
     }
 
-    /** 手动定稿：把 VAD 里的尾巴和缓存都吐出来 */
+    /** 手动定稿：流式走 flushOnline 吐出尾段，离线走 VAD flush + 残余缓存 */
     fun flush() {
+        if (onlineAdapter != null) {
+            val ex = worker ?: return
+            val capturedSide = speakerSide
+            pendingFinals.incrementAndGet()
+            try {
+                ex.submit {
+                    try {
+                        val s = onlineStream ?: return@submit
+                        val res = s.flush()
+                        val startSec = streamSegStartSample / SAMPLE_RATE.toDouble()
+                        val endSec = maxOf(startSec, streamProcessedSamples / SAMPLE_RATE.toDouble())
+                        if (res.text.isNotBlank()) {
+                            dispatchFinal(
+                                listener,
+                                TranscribeResult(res.text, res.ms, ""),
+                                startSec,
+                                endSec,
+                                capturedSide
+                            )
+                        }
+                        lastStreamText = ""
+                        streamSegStartSample = streamProcessedSamples
+                    } catch (t: Throwable) {
+                        listener.onInfo("flush 失败：${t.message}")
+                    } finally {
+                        pendingFinals.decrementAndGet()
+                    }
+                }
+            } catch (_: Throwable) {
+                pendingFinals.decrementAndGet()
+            }
+            return
+        }
         runCatching { vadAdapter.flush() }
         drainSegments()
         var tail = FloatArray(0)
@@ -260,23 +408,49 @@ class Pipeline internal constructor(
 
     fun reset() {
         synchronized(bufferedLock) { chunks.clear(); bufferedSamples = 0 }
-        runCatching { vadAdapter.reset() }
         totalSamples.set(0)
+        if (onlineAdapter != null) {
+            val ex = worker
+            if (ex != null && running) {
+                runCatching {
+                    ex.submit {
+                        onlineStream?.reset()
+                        streamProcessedSamples = 0L
+                        streamSegStartSample = 0L
+                        lastStreamText = ""
+                    }
+                }
+            } else {
+                runCatching { onlineStream?.reset() }
+                streamProcessedSamples = 0L
+                streamSegStartSample = 0L
+                lastStreamText = ""
+            }
+            return
+        }
+        runCatching { vadAdapter.reset() }
     }
 
     internal fun bufferedSampleCount(): Int = synchronized(bufferedLock) { bufferedSamples }
+
+    internal fun hasPreviewer(): Boolean = previewer != null
+
+    internal fun isStreamingMode(): Boolean = onlineAdapter != null
 
     fun stop() {
         running = false
         runCatching { previewer?.shutdownNow() }
         runCatching { worker?.shutdown() }
         runCatching { worker?.awaitTermination(3, TimeUnit.SECONDS) }
+        runCatching { onlineStream?.release() }
+        onlineStream = null
         previewer = null
         worker = null
     }
 
     companion object {
         const val SAMPLE_RATE = 16000
+        const val STREAM_SPEECH_PEAK_THRESHOLD = 0.015f
 
         /** 草稿轨只截取最近 6 秒窗口（96,000 samples），避免长句每 500 ms 全量重解码 */
         const val MAX_PREVIEW_SAMPLES = 6 * SAMPLE_RATE

@@ -19,7 +19,7 @@
             android:layout_height="match_parent"
             android:orientation="vertical">
 
-            <!-- 极简顶栏（64dp，无底部分割线） -->
+            <!-- 极简顶栏（64dp，无底部分割线）：左历史栏入口 · 品牌状态 · 右导出与工作台 -->
             <LinearLayout
                 android:id="@+id/appBar"
                 android:layout_width="match_parent"
@@ -27,10 +27,20 @@
                 android:gravity="center_vertical"
                 android:minHeight="@dimen/topbar_h"
                 android:orientation="horizontal"
-                android:paddingStart="@dimen/page_pad_h"
+                android:paddingStart="12dp"
                 android:paddingTop="@dimen/page_pad_top"
-                android:paddingEnd="@dimen/page_pad_h"
+                android:paddingEnd="12dp"
                 android:paddingBottom="@dimen/space_2">
+
+                <ImageButton
+                    android:id="@+id/btnOpenHistory"
+                    android:layout_width="@dimen/topbar_btn_size"
+                    android:layout_height="@dimen/topbar_btn_size"
+                    android:layout_marginEnd="@dimen/space_1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_open_history"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_history_menu" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -75,6 +85,16 @@
                         android:textColor="@color/text_muted"
                         android:textSize="@dimen/fs_caption" />
                 </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnExportTop"
+                    android:layout_width="@dimen/topbar_btn_size"
+                    android:layout_height="@dimen/topbar_btn_size"
+                    android:layout_marginEnd="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_export_chat"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_export" />
 
                 <ImageButton
                     android:id="@+id/btnOpenDrawer"
@@ -223,6 +243,24 @@
                 </FrameLayout>
             </LinearLayout>
         </FrameLayout>
+    </FrameLayout>
+
+    <!-- ═══════════════ 左侧历史对话栏（右滑或左上角图标呼出） ═══════════════ -->
+    <FrameLayout
+        android:id="@+id/historyDrawerContainer"
+        android:layout_width="300dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="start"
+        android:background="@drawable/bg_drawer_left"
+        android:clickable="true"
+        android:clipToOutline="true"
+        android:elevation="12dp"
+        android:focusable="true">
+
+        <include
+            layout="@layout/drawer_history"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
     </FrameLayout>
 
     <!-- ═══════════════ 右侧边工作栏（左滑或右上角图标呼出） ═══════════════ -->

@@ -282,7 +282,7 @@ class PipelineTest {
 
     // ---------------------------------------------------------------- suppressPreview 批处理模式
 
-    private class FakeVadAdapter : VadAdapter {
+    private open class FakeVadAdapter : VadAdapter {
         var speechDetected = false
         val queue = ArrayDeque<VadSegment>()
         val pendingOnFlush = ArrayDeque<VadSegment>()
@@ -427,6 +427,184 @@ class PipelineTest {
             pipeline.tickPreview()
             assertTrue("未抑制草稿时 tickPreview 应触发 onDraft", draftLatch.await(3, TimeUnit.SECONDS))
             assertEquals(listOf("Bonjour"), drafts.toList())
+        } finally {
+            pipeline.stop()
+        }
+    }
+
+    // ---------------------------------------------------------------- Streaming 在线双轨模式
+
+    private class FakeOnlineStreamHandle(
+        private val onStep: (Int, FloatArray) -> OnlineStepResult,
+        private val onFlush: () -> OnlineStepResult
+    ) : OnlineStreamHandle {
+        var steps = 0
+        var resets = 0
+        var flushes = 0
+        var released = false
+
+        override fun step(samples: FloatArray): OnlineStepResult {
+            steps++
+            return onStep(steps, samples)
+        }
+
+        override fun flush(): OnlineStepResult {
+            flushes++
+            return onFlush()
+        }
+
+        override fun reset() {
+            resets++
+        }
+
+        override fun release() {
+            released = true
+        }
+    }
+
+    @Test
+    fun streamingPipelineEmitsIncrementalDraftsEndpointsAndFlushWithoutPreviewer() {
+        val vad = object : FakeVadAdapter() {
+            var acceptCalls = 0
+            override fun acceptWaveform(samples: FloatArray) {
+                acceptCalls++
+            }
+        }
+        val settings = AsrSettings(rollingPreview = true, previewIntervalMs = 200)
+        val drafts = CopyOnWriteArrayList<Triple<String, Long, Double>>()
+        val finals = CopyOnWriteArrayList<List<Any?>>()
+        val levels = CopyOnWriteArrayList<Pair<Float, Boolean>>()
+        val twoFinalsLatch = CountDownLatch(2)
+
+        val listener = object : Pipeline.Listener {
+            override fun onDraft(text: String, ms: Long, audioSec: Double) {
+                drafts += Triple(text, ms, audioSec)
+            }
+            override fun onFinal(text: String, startSec: Double, endSec: Double, ms: Long) = Unit
+            override fun onFinalDetailed(
+                text: String,
+                startSec: Double,
+                endSec: Double,
+                ms: Long,
+                detectedLang: String,
+                capturedSide: SpeakerSide?
+            ) {
+                finals += listOf(text, startSec, endSec, ms, detectedLang, capturedSide)
+                twoFinalsLatch.countDown()
+            }
+            override fun onLevel(level: Float, speaking: Boolean) {
+                levels += level to speaking
+            }
+            override fun onInfo(msg: String) = Unit
+        }
+
+        lateinit var handle: FakeOnlineStreamHandle
+        handle = FakeOnlineStreamHandle(
+            onStep = { idx, _ ->
+                when (idx) {
+                    1 -> OnlineStepResult("你", isEndpoint = false, ms = 12L)
+                    2 -> OnlineStepResult("你", isEndpoint = false, ms = 8L)      // 文本未变化不应重复刷草稿
+                    3 -> OnlineStepResult("你好", isEndpoint = false, ms = 10L)
+                    4 -> OnlineStepResult("你好世界", isEndpoint = true, ms = 15L) // 命中端点定稿 + reset
+                    5 -> OnlineStepResult("", isEndpoint = true, ms = 4L)         // 空文本端点只 reset 不定稿
+                    else -> OnlineStepResult("再见", isEndpoint = false, ms = 9L)
+                }
+            },
+            onFlush = { OnlineStepResult("再见朋友", isEndpoint = true, ms = 14L) }
+        )
+
+        val adapter = object : OnlineAdapter {
+            override fun open(): OnlineStreamHandle = handle
+        }
+        val pipeline = Pipeline(
+            vadAdapter = vad,
+            settings = settings,
+            listener = listener,
+            onlineAdapter = adapter,
+            transcribeFn = { _, _ -> throw AssertionError("流式模式不应调用离线 transcribeFn") }
+        )
+
+        pipeline.speakerSide = SpeakerSide.A
+        pipeline.start()
+        assertTrue(pipeline.isStreamingMode())
+        assertFalse("流式模式不应启用 500ms previewer 定时器", pipeline.hasPreviewer())
+
+        try {
+            val speechPcm = ShortArray(1600) { 6000 } // 0.1s @ 16kHz
+            val silencePcm = ShortArray(1600) { 0 }
+
+            repeat(4) { pipeline.accept(speechPcm) }
+            pipeline.accept(silencePcm) // 第 5 步空文本端点
+            pipeline.speakerSide = SpeakerSide.B
+            pipeline.accept(speechPcm)  // 第 6 步新句子草稿
+            pipeline.flush()            // 尾段定稿，快照侧应为 SpeakerSide.B
+
+            assertTrue("流式两段定稿应正常触发", twoFinalsLatch.await(3, TimeUnit.SECONDS))
+            assertEquals("流式模式不应走 Silero VAD", 0, vad.acceptCalls)
+            assertEquals(6, levels.size)
+            assertTrue(levels[0].second)
+            assertFalse(levels[4].second)
+
+            // 草稿只包含变化且非空、未命中端点的步骤：第1、3、6步
+            assertEquals(listOf("你", "你好", "再见"), drafts.map { it.first })
+            assertEquals(0.1, drafts[0].third, 1e-4)
+            assertEquals(0.3, drafts[1].third, 1e-4)
+            assertEquals(0.1, drafts[2].third, 1e-4)
+
+            assertEquals(2, finals.size)
+            assertEquals(listOf("你好世界", 0.0, 0.4, 15L, "", SpeakerSide.A), finals[0])
+            assertEquals(listOf("再见朋友", 0.5, 0.6, 14L, "", SpeakerSide.B), finals[1])
+            assertEquals(2, handle.resets)
+            assertEquals(1, handle.flushes)
+        } finally {
+            pipeline.stop()
+        }
+        assertTrue("stop() 必须等待 worker 后释放 OnlineStream", handle.released)
+    }
+
+    @Test
+    fun streamingPipelineRespectsSuppressPreviewAndReset() {
+        val vad = FakeVadAdapter()
+        val settings = AsrSettings(rollingPreview = true)
+        val drafts = CopyOnWriteArrayList<String>()
+        val finals = CopyOnWriteArrayList<String>()
+        val finalLatch = CountDownLatch(1)
+
+        val listener = object : Pipeline.Listener {
+            override fun onDraft(text: String, ms: Long, audioSec: Double) { drafts += text }
+            override fun onFinal(text: String, startSec: Double, endSec: Double, ms: Long) {
+                finals += text
+                finalLatch.countDown()
+            }
+            override fun onLevel(level: Float, speaking: Boolean) = Unit
+            override fun onInfo(msg: String) = Unit
+        }
+
+        lateinit var handle: FakeOnlineStreamHandle
+        handle = FakeOnlineStreamHandle(
+            onStep = { _, _ -> OnlineStepResult("hello", isEndpoint = false, ms = 5L) },
+            onFlush = { OnlineStepResult("hello world", isEndpoint = true, ms = 7L) }
+        )
+
+        val pipeline = Pipeline(
+            vadAdapter = vad,
+            settings = settings,
+            listener = listener,
+            onlineAdapter = object : OnlineAdapter { override fun open() = handle },
+            transcribeFn = { _, _ -> TranscribeResult("", 0L) }
+        )
+
+        pipeline.suppressPreview = true
+        pipeline.start()
+        try {
+            pipeline.accept(ShortArray(1600) { 3000 })
+            pipeline.reset()
+            pipeline.accept(ShortArray(1600) { 3000 })
+            pipeline.flush()
+            assertTrue(finalLatch.await(3, TimeUnit.SECONDS))
+            assertTrue("suppressPreview=true 时流式模式同样不得发出草稿", drafts.isEmpty())
+            assertEquals(listOf("hello world"), finals.toList())
+            assertEquals(1, handle.resets)
         } finally {
             pipeline.stop()
         }

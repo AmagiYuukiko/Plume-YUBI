@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">语笔</string>
-    <string name="empty_chat_hint">轻按下方麦克风开始实时转写，左滑打开工作台</string>
+    <string name="empty_chat_hint">轻按下方麦克风开始实时转写，右滑看历史、左滑开工作台</string>
     <string name="draft_inferring">正在识别推理…</string>
     <string name="draft_listening">正在聆听…</string>
     <string name="workbench_title">工作台</string>
-    <string name="drawer_models_title">模型与输入</string>
+    <string name="history_title">历史对话</string>
+    <string name="drawer_models_title">识别与输入</string>
     <string name="drawer_params_title">翻译与参数</string>
     <string name="cd_open_workbench">打开工作台</string>
     <string name="cd_close_workbench">关闭工作台</string>
+    <string name="cd_open_history">打开历史对话</string>
+    <string name="cd_close_history">关闭历史对话</string>
+    <string name="cd_export_chat">导出当前对话</string>
     <string name="cd_back_overview">返回工作台总览</string>
     <string name="cd_record_toggle">开始或停止录音</string>
 </resources>

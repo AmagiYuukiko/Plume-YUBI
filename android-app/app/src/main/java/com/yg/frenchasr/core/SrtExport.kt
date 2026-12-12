@@ -16,7 +16,9 @@ data class FinalLine(
     /** 双语对话：这条译文的语种（空 = 单语模式） */
     val targetLang: String = "",
     /** 双语对话：说话人一侧，`"A"` / `"B"`（空 = 单语模式） */
-    val speakerSide: String = ""
+    val speakerSide: String = "",
+    /** 说话人分离标签，如 `"S1"` / `"S2"`（空 = 未标注） */
+    val speakerLabel: String = ""
 )
 
 object SrtExport {
@@ -41,6 +43,8 @@ object SrtExport {
             n++
             sb.append(n).append('\n')
             sb.append(ts(l.startSec)).append(" --> ").append(ts(l.endSec)).append('\n')
+            val label = l.speakerLabel.trim()
+            if (label.isNotEmpty()) sb.append('[').append(label).append("] ")
             sb.append(src).append('\n')
             if (bilingual && l.translation.isNotBlank()) sb.append(l.translation.trim()).append('\n')
             sb.append('\n')
@@ -59,7 +63,9 @@ object SrtExport {
             if (src.isEmpty()) continue
             sb.append('[').append(ts(l.startSec).substring(3, 8)).append(" - ")
                 .append(ts(l.endSec).substring(3, 8)).append("] ")
-                .append(src)
+            val label = l.speakerLabel.trim()
+            if (label.isNotEmpty()) sb.append('[').append(label).append("] ")
+            sb.append(src)
             if (l.model.isNotBlank()) sb.append("  (").append(l.model).append(" · ").append(l.language).append(')')
             sb.append('\n')
             if (bilingual && l.translation.isNotBlank()) sb.append("    → ").append(l.translation.trim()).append('\n')

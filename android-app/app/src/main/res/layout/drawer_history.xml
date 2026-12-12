@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/drawerHistoryRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_canvas"
+    android:orientation="vertical">
+
+    <!-- 顶栏：历史对话 + 关闭按钮 -->
+    <LinearLayout
+        android:id="@+id/drawerHistoryHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="@dimen/drawer_header_h"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/drawer_pad_h"
+        android:paddingTop="@dimen/space_3"
+        android:paddingEnd="@dimen/drawer_pad_h"
+        android:paddingBottom="@dimen/space_2">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/history_title"
+            android:textColor="@color/text_primary"
+            android:textSize="@dimen/fs_drawer_title"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnCloseHistory"
+            android:layout_width="@dimen/drawer_close_size"
+            android:layout_height="@dimen/drawer_close_size"
+            android:background="@drawable/bg_circle_muted"
+            android:contentDescription="@string/cd_close_history"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_close" />
+    </LinearLayout>
+
+    <!-- 新建对话主按钮 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/drawer_pad_h"
+        android:paddingTop="@dimen/space_1"
+        android:paddingEnd="@dimen/drawer_pad_h"
+        android:paddingBottom="@dimen/space_3">
+
+        <TextView
+            android:id="@+id/btnNewSession"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_pill_obsidian"
+            android:clickable="true"
+            android:focusable="true"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:text="+ 新建对话"
+            android:textColor="@color/on_obsidian"
+            android:textSize="@dimen/fs_body_s" />
+    </LinearLayout>
+
+    <!-- 历史对话列表 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvSessions"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:overScrollMode="never"
+            android:paddingStart="@dimen/drawer_pad_h"
+            android:paddingTop="@dimen/space_1"
+            android:paddingEnd="@dimen/drawer_pad_h"
+            android:paddingBottom="@dimen/space_6" />
+
+        <TextView
+            android:id="@+id/tvHistoryEmpty"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:padding="@dimen/space_6"
+            android:text="暂无历史对话\n开始录音后会自动保存在这里"
+            android:textColor="@color/text_muted"
+            android:textSize="@dimen/fs_caption" />
+    </FrameLayout>
+</LinearLayout>

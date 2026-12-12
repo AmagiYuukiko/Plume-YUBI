@@ -63,24 +63,53 @@ object BilingualRouter {
 
     /** 支持多语自动检测的模型走自动模式，只能锁单语的模型走双按钮 */
     fun interactionFor(kind: ModelKind): BilingualInteraction = when (kind) {
-        ModelKind.QWEN, ModelKind.WHISPER -> BilingualInteraction.AUTO_DETECT
+        ModelKind.QWEN, ModelKind.WHISPER, ModelKind.ZIPFORMER_STREAM, ModelKind.CLOUD -> BilingualInteraction.AUTO_DETECT
         ModelKind.COHERE, ModelKind.CANARY -> BilingualInteraction.DUAL_BUTTON
     }
 
     /**
-     * 模型对当前双语对的越界提示；目前只有 Canary 有四语限制（fr / en / es / de）。
+     * 主界面底部是否应该显示 A / B 说话人切换按钮：
+     *  - 仅在开启双语对话、且当前模型支持锁定语言并走双按钮模式、
+     *    且模型能同时覆盖 A / B 两种语种时显示；
+     *  - 不能锁语言的模型（Qwen / Zipformer / 云端）或 Whisper 自动检测一律隐藏，
+     *    Canary 遇到不支持的语种（如中文）时也隐藏失效的 A/B 按钮，避免出现不可用的假按钮。
+     */
+    fun shouldShowDualButtons(kind: ModelKind, config: BilingualConfig): Boolean {
+        if (!config.enabled) return false
+        if (interactionFor(kind) != BilingualInteraction.DUAL_BUTTON) return false
+        if (!LangPolicy.lockSupported(kind)) return false
+        return isSideSupported(kind, config.langA) && isSideSupported(kind, config.langB)
+    }
+
+    private val ZIPFORMER_STREAM_LANGS: Set<String> = setOf("zh", "en")
+
+    /**
+     * 模型对当前双语对的越界提示：
+     *  - Canary：四语限制（fr / en / es / de）；
+     *  - Zipformer 流式：专注中 / 英超低延迟，含其他语种（如法语）时提醒切换 Qwen3-ASR 或 Cohere。
      * 返回 null 表示该模型能覆盖这对语言。
      */
     fun modelWarning(kind: ModelKind, config: BilingualConfig): String? {
-        if (kind != ModelKind.CANARY) return null
         val a = langOr(config.langA, "zh")
         val b = langOr(config.langB, "fr")
-        val bad = listOf("A" to a, "B" to b).filter { it.second !in LangPolicy.CANARY_LANGS }
-        if (bad.isEmpty()) return null
-        val names = bad.joinToString("、") { (side, code) -> "${langLabel(code)}（$side 侧）" }
-        return "Canary 只支持 法语 fr / 英语 en / 西语 es / 德语 de；" +
-            "当前双语对 A=$a ↔ B=$b 中的 $names 不在支持范围。" +
-            "请把模型切到 Qwen3-ASR（自动识别语种）或 Cohere（多语可锁），或把双语对改成 Canary 支持的语言。"
+        return when (kind) {
+            ModelKind.CANARY -> {
+                val bad = listOf("A" to a, "B" to b).filter { it.second !in LangPolicy.CANARY_LANGS }
+                if (bad.isEmpty()) return null
+                val names = bad.joinToString("、") { (side, code) -> "${langLabel(code)}（$side 侧）" }
+                "Canary 只支持 法语 fr / 英语 en / 西语 es / 德语 de；" +
+                    "当前双语对 A=$a ↔ B=$b 中的 $names 不在支持范围。" +
+                    "请把模型切到 Qwen3-ASR（自动识别语种）或 Cohere（多语可锁），或把双语对改成 Canary 支持的语言。"
+            }
+            ModelKind.ZIPFORMER_STREAM -> {
+                val bad = listOf("A" to a, "B" to b).filter { it.second !in ZIPFORMER_STREAM_LANGS }
+                if (bad.isEmpty()) return null
+                val names = bad.joinToString("、") { (side, code) -> "${langLabel(code)}（$side 侧）" }
+                "Zipformer 流式档专注 中文 zh / 英语 en 超低延迟（约 0.2s），" +
+                    "当前双语对 A=$a ↔ B=$b 中的 $names 不在支持范围；法语等语种请切到 Qwen3-ASR 或 Cohere。"
+            }
+            else -> null
+        }
     }
 
     // ------------------------------------------------------------------ 引擎语言决策
@@ -89,12 +118,14 @@ object BilingualRouter {
      * 该模型能否在加载 / per-stream 切换时使用 [lang]。
      * - Canary：只有 [LangPolicy.CANARY_LANGS]（fr / en / es / de）；
      * - Cohere：只有 [LangPolicy.COHERE_LANGS]（14 语）；
+     * - Zipformer 流式：只有中文 / 英语（`zh` / `en`）；
      * - Qwen3 / Whisper：接受任何语言码（语言对它们只是提示或自动检测）。
      */
     fun isSideSupported(kind: ModelKind, lang: String): Boolean = when (kind) {
         ModelKind.CANARY -> langOr(lang, "") in LangPolicy.CANARY_LANGS
         ModelKind.COHERE -> langOr(lang, "") in LangPolicy.COHERE_LANGS
-        ModelKind.QWEN, ModelKind.WHISPER -> true
+        ModelKind.ZIPFORMER_STREAM -> langOr(lang, "") in ZIPFORMER_STREAM_LANGS
+        ModelKind.QWEN, ModelKind.WHISPER, ModelKind.CLOUD -> true
     }
 
     /**

@@ -23,6 +23,122 @@ object MtDecode {
         ASS("ass"),
     }
 
+    /** 单个 KV-cache 张量绑定：step 0 输出名 → step>=1 输入名 → step>=1 输出名（cross 为 null）。 */
+    data class KvBinding(
+        val layer: Int,
+        val role: String,
+        val kind: String,
+        val initOutputName: String,
+        val pastInputName: String,
+        val pastOutputName: String?,
+    )
+
+    /**
+     * KV-cache 两阶段解码器张量映射计划：
+     *  - [selfBindings]：解码器自注意力 KV，step 0 由 `decoder_init` 产出，后续每步由 `decoder_past` 增量更新；
+     *  - [crossBindings]：交叉注意力 KV，仅 step 0 由 `decoder_init` 计算一次，后续所有 step 零重算复用。
+     */
+    data class KvCachePlan(
+        val numLayers: Int,
+        val selfBindings: List<KvBinding>,
+        val crossBindings: List<KvBinding>,
+        val initLogitsName: String = "logits",
+        val pastLogitsName: String = "logits",
+        val needsEncoderHiddenStatesInPast: Boolean = false,
+    ) {
+        val totalSlots: Int get() = selfBindings.size + crossBindings.size
+    }
+
+    private val PRESENT_KV_REGEX = Regex("^present\\.(\\d+)\\.(decoder|encoder)\\.(key|value)$")
+    private val PAST_KV_REGEX = Regex("^past_key_values\\.(\\d+)\\.(decoder|encoder)\\.(key|value)$")
+
+    /**
+     * 解析并校验 `decoder_init` / `decoder_past` 的 HuggingFace/Optimum KV-cache 输入输出映射。
+     */
+    fun planKvCache(
+        initOutputs: Set<String>,
+        pastInputs: Set<String>,
+        pastOutputs: Set<String>,
+    ): KvCachePlan {
+        require("decoder_input_ids" in pastInputs) { "decoder_past 缺少必填输入 decoder_input_ids" }
+        require("encoder_attention_mask" in pastInputs) { "decoder_past 缺少必填输入 encoder_attention_mask" }
+        require("logits" in initOutputs) { "decoder_init 缺少 logits 输出" }
+        require("logits" in pastOutputs) { "decoder_past 缺少 logits 输出" }
+
+        for (name in pastInputs) {
+            if (name.startsWith("past_key_values.")) {
+                require(PAST_KV_REGEX.matches(name)) { "无法解析 KV 输入名：$name" }
+            }
+        }
+        for (name in pastOutputs) {
+            if (name.startsWith("present.")) {
+                require(PRESENT_KV_REGEX.matches(name)) { "无法解析 decoder_past KV 输出名：$name" }
+            }
+        }
+
+        val selfBindings = ArrayList<KvBinding>()
+        val crossBindings = ArrayList<KvBinding>()
+        val matchedPastInputs = HashSet<String>()
+        val matchedSelfPastOutputs = HashSet<String>()
+
+        for (outName in initOutputs) {
+            if (outName == "logits") continue
+            val m = PRESENT_KV_REGEX.matchEntire(outName)
+                ?: throw IllegalArgumentException("无法解析 decoder_init 输出名：$outName")
+            val layer = m.groupValues[1].toInt()
+            val role = m.groupValues[2]
+            val kind = m.groupValues[3]
+            val pastIn = "past_key_values.$layer.$role.$kind"
+            require(pastIn in pastInputs) { "decoder_past 缺少与 $outName 对应的输入 $pastIn" }
+            matchedPastInputs.add(pastIn)
+
+            if (role == "decoder") {
+                val pastOut = "present.$layer.decoder.$kind"
+                require(pastOut in pastOutputs) { "decoder_past 缺少自注意力更新输出 $pastOut" }
+                matchedSelfPastOutputs.add(pastOut)
+                selfBindings.add(KvBinding(layer, role, kind, outName, pastIn, pastOut))
+            } else {
+                val pastOut = "present.$layer.encoder.$kind".takeIf { it in pastOutputs }
+                crossBindings.add(KvBinding(layer, role, kind, outName, pastIn, pastOut))
+            }
+        }
+
+        for (inName in pastInputs) {
+            if (inName.startsWith("past_key_values.")) {
+                require(inName in matchedPastInputs) { "decoder_past 存在未由 decoder_init 产出的多余输入 $inName" }
+            }
+        }
+        for (outName in pastOutputs) {
+            val m = PRESENT_KV_REGEX.matchEntire(outName) ?: continue
+            if (m.groupValues[2] == "decoder") {
+                require(outName in matchedSelfPastOutputs) { "decoder_past 存在多余自注意力输出 $outName" }
+            }
+        }
+
+        require(selfBindings.isNotEmpty() && crossBindings.isNotEmpty()) {
+            "KV-cache 绑定为空（self=${selfBindings.size}, cross=${crossBindings.size}）"
+        }
+
+        val maxLayer = maxOf(selfBindings.maxOf { it.layer }, crossBindings.maxOf { it.layer })
+        val numLayers = maxLayer + 1
+        val selfKeys = selfBindings.map { it.layer to it.kind }.toSet()
+        val crossKeys = crossBindings.map { it.layer to it.kind }.toSet()
+        for (layer in 0 until numLayers) {
+            for (kind in listOf("key", "value")) {
+                require((layer to kind) in selfKeys) { "缺少第 $layer 层 decoder.$kind 自注意力 KV" }
+                require((layer to kind) in crossKeys) { "缺少第 $layer 层 encoder.$kind 交叉注意力 KV" }
+            }
+        }
+
+        val order = compareBy<KvBinding>({ it.layer }, { if (it.kind == "key") 0 else 1 })
+        return KvCachePlan(
+            numLayers = numLayers,
+            selfBindings = selfBindings.sortedWith(order),
+            crossBindings = crossBindings.sortedWith(order),
+            needsEncoderHiddenStatesInPast = "encoder_hidden_states" in pastInputs,
+        )
+    }
+
     /** 标准语言码 → NLLB Flores-200 token 映射表（覆盖双语模式常用语种） */
     val NLLB_LANGS: Map<String, String> = mapOf(
         "fr" to "fra_Latn",

@@ -3,6 +3,7 @@
     android:id="@+id/drawerParamsRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/bg_canvas"
     android:focusable="true"
     android:focusableInTouchMode="true"
     android:orientation="vertical">
@@ -98,41 +99,84 @@
                     android:layout_height="wrap_content" />
             </LinearLayout>
 
-            <!-- 翻译引擎 -->
+            <!-- 翻译档位滑块（极速 / 综合 / 准确），高级底层引擎默认折叠 -->
             <LinearLayout
                 style="@style/PlumeCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="@dimen/space_2"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp">
+                android:layout_marginTop="@dimen/space_2">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="翻译引擎"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="翻译档位"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/fs_body_s" />
 
-                <Spinner
-                    android:id="@+id/spEngine"
-                    style="@style/PlumeSpinner"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="@dimen/space_2"
-                    android:layout_weight="1" />
+                <com.yg.frenchasr.ui.TierSliderView
+                    android:id="@+id/sliderTxTier"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
 
-                <ImageView
-                    android:layout_width="12dp"
-                    android:layout_height="12dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_caret_down" />
+                <TextView
+                    android:id="@+id/tvTxTierDesc"
+                    style="@style/PlumeCardSub"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="—" />
+
+                <TextView
+                    android:id="@+id/btnToggleRawEngine"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingTop="2dp"
+                    android:paddingBottom="2dp"
+                    android:text="高级：指定底层引擎 ▾"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_micro" />
+
+                <LinearLayout
+                    android:id="@+id/boxRawEngine"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="引擎"
+                        android:textColor="@color/text_muted"
+                        android:textSize="@dimen/fs_caption" />
+
+                    <Spinner
+                        android:id="@+id/spEngine"
+                        style="@style/PlumeSpinner"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:layout_weight="1" />
+
+                    <ImageView
+                        android:layout_width="12dp"
+                        android:layout_height="12dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_caret_down" />
+                </LinearLayout>
             </LinearLayout>
 
-            <!-- 目标语言 -->
+            <!-- 目标语言（双语双向模式已按 A ⇄ B 自动互译，此处隐藏避免歧义） -->
             <LinearLayout
+                android:id="@+id/rowTargetLang"
                 style="@style/PlumeCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -366,57 +410,74 @@
                 android:layout_height="wrap_content">
 
                 <LinearLayout
+                    android:id="@+id/boxRollingPreview"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:orientation="vertical">
 
-                    <TextView
-                        android:layout_width="0dp"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="边说边刷草稿"
-                        android:textColor="@color/text_primary"
-                        android:textSize="@dimen/fs_body_s" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-                    <Switch
-                        android:id="@+id/swRolling"
-                        style="@style/PlumeSwitch"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="边说边刷草稿"
+                            android:textColor="@color/text_primary"
+                            android:textSize="@dimen/fs_body_s" />
+
+                        <Switch
+                            android:id="@+id/swRolling"
+                            style="@style/PlumeSwitch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <!-- 草稿间隔 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_3_5"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="草稿间隔"
+                            android:textColor="@color/text_primary"
+                            android:textSize="@dimen/fs_body_s" />
+
+                        <TextView
+                            android:id="@+id/tvPreviewVal"
+                            style="@style/SliderValueText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="500 ms" />
+                    </LinearLayout>
+
+                    <SeekBar
+                        android:id="@+id/sbPreview"
+                        style="@style/PlumeSeekBar"
+                        android:layout_marginTop="2dp"
+                        android:max="13"
+                        android:progress="3" />
                 </LinearLayout>
 
-                <!-- 草稿间隔 -->
-                <LinearLayout
+                <TextView
+                    android:id="@+id/tvCloudVadNote"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_3_5"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="草稿间隔"
-                        android:textColor="@color/text_primary"
-                        android:textSize="@dimen/fs_body_s" />
-
-                    <TextView
-                        android:id="@+id/tvPreviewVal"
-                        style="@style/SliderValueText"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="500 ms" />
-                </LinearLayout>
-
-                <SeekBar
-                    android:id="@+id/sbPreview"
-                    style="@style/PlumeSeekBar"
-                    android:layout_marginTop="2dp"
-                    android:max="13"
-                    android:progress="3" />
+                    android:lineSpacingExtra="2dp"
+                    android:text="云端识别在说话停顿后整句上传转写，以下 VAD 切句参数同样生效"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_micro"
+                    android:visibility="gone" />
 
                 <!-- VAD 阈值 -->
                 <LinearLayout
@@ -510,6 +571,80 @@
                     android:layout_marginTop="2dp"
                     android:max="200"
                     android:progress="100" />
+            </LinearLayout>
+
+            <!-- 区块 3：说话人分离（会议模式） -->
+            <TextView
+                android:id="@+id/sectionDiarization"
+                style="@style/PlumeSectionTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="说话人分离（会议模式）" />
+
+            <LinearLayout
+                style="@style/PlumeCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="自动标注说话人（S1 / S2…）"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/fs_body_s" />
+
+                    <Switch
+                        android:id="@+id/swDiarization"
+                        style="@style/PlumeSwitch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2_5"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="说话人数"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/fs_body_s" />
+
+                    <Spinner
+                        android:id="@+id/spDiarizationClusters"
+                        style="@style/PlumeSpinner"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:layout_weight="1" />
+
+                    <ImageView
+                        android:layout_width="12dp"
+                        android:layout_height="12dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_caret_down" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvDiarizationState"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:lineSpacingExtra="2dp"
+                    android:textColor="@color/text_muted"
+                    android:textSize="@dimen/fs_micro" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

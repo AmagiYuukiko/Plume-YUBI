@@ -4,12 +4,19 @@ import com.yg.frenchasr.core.ModelKind
 import com.yg.frenchasr.core.ModelSpecs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 /** 验证引擎重建策略：Qwen 热词与 Cohere/Whisper 语言走 per-stream 不重建；Canary 语言与线程/模型变更必重建。 */
 class SherpaEngineTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
 
     @Test
     fun qwenHotwordChangeDoesNotRebuild() {
@@ -219,6 +226,97 @@ class SherpaEngineTest {
     fun canaryAndQwenIgnorePerStreamLanguageOverride() {
         assertNull(SherpaEngine.resolveLanguageOption(ModelKind.CANARY, "fr", "en"))
         assertNull(SherpaEngine.resolveLanguageOption(ModelKind.QWEN, "", "fr"))
+        assertNull(SherpaEngine.resolveLanguageOption(ModelKind.ZIPFORMER_STREAM, "zh", "en"))
         assertNull(SherpaEngine.resolveLanguageOption(null, "fr", "en"))
+    }
+
+    @Test
+    fun zipformerStreamRebuildAndBuildTimeLanguageRules() {
+        assertEquals("", SherpaEngine.buildTimeLanguage(ModelKind.ZIPFORMER_STREAM, "fr"))
+        assertEquals("", SherpaEngine.buildTimeLanguage(ModelKind.ZIPFORMER_STREAM, "zh"))
+        assertFalse(
+            SherpaEngine.needsRebuild(
+                hasRecognizer = true,
+                currentModelId = ModelSpecs.ZIPFORMER_STREAM.id,
+                currentThreads = 4,
+                currentLanguage = "zh",
+                target = ModelSpecs.ZIPFORMER_STREAM,
+                threads = 4,
+                language = "en"
+            )
+        )
+        assertTrue(
+            SherpaEngine.needsRebuild(
+                hasRecognizer = true,
+                currentModelId = ModelSpecs.ZIPFORMER_STREAM.id,
+                currentThreads = 4,
+                currentLanguage = "",
+                target = ModelSpecs.ZIPFORMER_STREAM,
+                threads = 6,
+                language = ""
+            )
+        )
+        assertTrue(
+            SherpaEngine.needsRebuild(
+                hasRecognizer = true,
+                currentModelId = ModelSpecs.COHERE.id,
+                currentThreads = 4,
+                currentLanguage = "fr",
+                target = ModelSpecs.ZIPFORMER_STREAM,
+                threads = 4,
+                language = ""
+            )
+        )
+    }
+
+    @Test
+    fun resolveStreamingFilesPrefersInt8AndFallsBackToNonInt8() {
+        val bothDir = tmp.newFolder("zip_both")
+        File(bothDir, "tokens.txt").writeText("t")
+        File(bothDir, "encoder-epoch-99-avg-1.onnx").writeText("fp32")
+        File(bothDir, "encoder-epoch-99-avg-1.int8.onnx").writeText("int8")
+        File(bothDir, "decoder-epoch-99-avg-1.onnx").writeText("fp32")
+        File(bothDir, "decoder-epoch-99-avg-1.int8.onnx").writeText("int8")
+        File(bothDir, "joiner-epoch-99-avg-1.onnx").writeText("fp32")
+        File(bothDir, "joiner-epoch-99-avg-1.int8.onnx").writeText("int8")
+
+        val pickedBoth = SherpaEngine.resolveStreamingFiles(bothDir)
+        assertNotNull(pickedBoth)
+        assertEquals("encoder-epoch-99-avg-1.int8.onnx", pickedBoth!!.encoder.name)
+        assertEquals("decoder-epoch-99-avg-1.int8.onnx", pickedBoth.decoder.name)
+        assertEquals("joiner-epoch-99-avg-1.int8.onnx", pickedBoth.joiner.name)
+
+        val fp32OnlyDir = tmp.newFolder("zip_fp32")
+        File(fp32OnlyDir, "tokens.txt").writeText("t")
+        File(fp32OnlyDir, "encoder-epoch-12-avg-2.onnx").writeText("e")
+        File(fp32OnlyDir, "decoder-epoch-12-avg-2.onnx").writeText("d")
+        File(fp32OnlyDir, "joiner-epoch-12-avg-2.onnx").writeText("j")
+
+        val pickedFp32 = SherpaEngine.resolveStreamingFiles(fp32OnlyDir)
+        assertNotNull(pickedFp32)
+        assertEquals("encoder-epoch-12-avg-2.onnx", pickedFp32!!.encoder.name)
+        assertEquals("decoder-epoch-12-avg-2.onnx", pickedFp32.decoder.name)
+        assertEquals("joiner-epoch-12-avg-2.onnx", pickedFp32.joiner.name)
+
+        val emptyTokensDir = tmp.newFolder("zip_bad")
+        File(emptyTokensDir, "tokens.txt").writeText("")
+        File(emptyTokensDir, "encoder-epoch-99-avg-1.int8.onnx").writeText("e")
+        File(emptyTokensDir, "decoder-epoch-99-avg-1.int8.onnx").writeText("d")
+        File(emptyTokensDir, "joiner-epoch-99-avg-1.int8.onnx").writeText("j")
+        assertNull(SherpaEngine.resolveStreamingFiles(emptyTokensDir))
+    }
+
+    @Test
+    fun unreadyStreamingEngineStateAndStepResult() {
+        val engine = SherpaEngine()
+        assertFalse(engine.ready)
+        assertFalse(engine.isStreaming)
+        assertNull(engine.createOnlineStream())
+
+        val step = OnlineStepResult("你好", true, 18L)
+        val (text, ep, ms) = step
+        assertEquals("你好", text)
+        assertTrue(ep)
+        assertEquals(18L, ms)
     }
 }

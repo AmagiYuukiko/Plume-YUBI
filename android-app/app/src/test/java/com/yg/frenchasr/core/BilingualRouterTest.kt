@@ -71,6 +71,35 @@ class BilingualRouterTest {
     }
 
     @Test
+    fun zipformerStreamAutoDetectsAndWarnsWhenPairContainsFrench() {
+        assertEquals(BilingualInteraction.AUTO_DETECT, BilingualRouter.interactionFor(ModelKind.ZIPFORMER_STREAM))
+
+        assertNull(BilingualRouter.modelWarning(ModelKind.ZIPFORMER_STREAM, BilingualConfig(true, "zh", "en")))
+        assertNull(BilingualRouter.modelWarning(ModelKind.ZIPFORMER_STREAM, BilingualConfig(true, "en", "zh")))
+
+        val warn = BilingualRouter.modelWarning(ModelKind.ZIPFORMER_STREAM, zhFr)
+        assertNotNull(warn)
+        val msg = warn!!
+        assertTrue(msg.contains("法语"))
+        assertTrue(msg.contains("Qwen3-ASR"))
+        assertTrue(msg.contains("Cohere"))
+
+        assertTrue(BilingualRouter.isSideSupported(ModelKind.ZIPFORMER_STREAM, "zh"))
+        assertTrue(BilingualRouter.isSideSupported(ModelKind.ZIPFORMER_STREAM, "en"))
+        assertFalse(BilingualRouter.isSideSupported(ModelKind.ZIPFORMER_STREAM, "fr"))
+        assertFalse(BilingualRouter.isSideSupported(ModelKind.ZIPFORMER_STREAM, ""))
+
+        assertEquals(
+            "",
+            BilingualRouter.effectiveEngineLanguage(ModelKind.ZIPFORMER_STREAM, true, SpeakerSide.A, zhFr, "fr", true)
+        )
+        assertEquals(
+            "",
+            BilingualRouter.effectiveEngineLanguage(ModelKind.ZIPFORMER_STREAM, false, SpeakerSide.A, zhFr, "zh", true)
+        )
+    }
+
+    @Test
     fun otherModelsNeverWarnOnLanguages() {
         for (kind in listOf(ModelKind.QWEN, ModelKind.WHISPER, ModelKind.COHERE)) {
             assertNull(BilingualRouter.modelWarning(kind, zhFr))
@@ -522,5 +551,24 @@ class BilingualRouterTest {
         assertEquals("fr", BilingualRouter.effectiveEngineLanguage(ModelKind.CANARY, false, SpeakerSide.A, zhFr, "ja", true))
         // Qwen：恒自动
         assertEquals("", BilingualRouter.effectiveEngineLanguage(ModelKind.QWEN, false, SpeakerSide.A, zhFr, "fr", true))
+        // Cloud：恒自动
+        assertEquals("", BilingualRouter.effectiveEngineLanguage(ModelKind.CLOUD, false, SpeakerSide.A, zhFr, "fr", true))
+    }
+
+    @Test
+    fun dualButtonsHiddenWhenModelCannotLockOrPairUnsupported() {
+        // Cohere 锁定 14 语：双语开启时显示 A/B
+        assertTrue(BilingualRouter.shouldShowDualButtons(ModelKind.COHERE, zhFr))
+        assertFalse(BilingualRouter.shouldShowDualButtons(ModelKind.COHERE, zhFr.copy(enabled = false)))
+
+        // 不能锁语言的模型（Qwen / Zipformer / Cloud）与 Whisper 自动检测：必须隐藏 A/B
+        assertFalse(BilingualRouter.shouldShowDualButtons(ModelKind.QWEN, zhFr))
+        assertFalse(BilingualRouter.shouldShowDualButtons(ModelKind.WHISPER, zhFr))
+        assertFalse(BilingualRouter.shouldShowDualButtons(ModelKind.ZIPFORMER_STREAM, zhFr))
+        assertFalse(BilingualRouter.shouldShowDualButtons(ModelKind.CLOUD, zhFr))
+
+        // Canary：法↔英两侧都支持时显示 A/B；中↔法（不支持中文）时隐藏失效 A/B 按钮
+        assertTrue(BilingualRouter.shouldShowDualButtons(ModelKind.CANARY, frEn))
+        assertFalse(BilingualRouter.shouldShowDualButtons(ModelKind.CANARY, zhFr))
     }
 }

@@ -12,16 +12,19 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.view.View
 import com.yg.frenchasr.R
 import com.yg.frenchasr.core.Ui
+import kotlin.math.ceil
 
 /**
- * 漫画风对话框气泡背景：
- * - 单一连续 Path 绘制圆角矩形 + 左侧 / 右侧自然融合的小箭头（无接缝、任意 DPI 清晰）；
- * - 支持实线定稿态与虚线草稿态；
- * - 通过 [getPadding] 自动把箭头占用的外扩宽度让出来，文字与分割线不会压到箭头上；
- * - 全部颜色与尺寸均来自设计系统 token（colors.xml / dimens.xml）。
+ * 紧凑漫画对话框气泡背景：
+ * - 单一连续 Path 绘制紧致圆角矩形 + 贴底角小尖角（A 侧左下角向左、B 侧右下角向右），
+ *   尖角与底边平齐，几乎不浪费纵向与横向留白；
+ * - 支持实线定稿态（带极轻柔投影 + 1dp 细描边）与虚线草稿态；
+ * - 全部颜色与尺寸均来自设计系统 token。
  */
 class SpeechBubbleDrawable(
     private val tailSide: TailSide,
@@ -31,9 +34,11 @@ class SpeechBubbleDrawable(
     private val cornerRadiusPx: Float,
     private val tailWidthPx: Float,
     private val tailHeightPx: Float,
-    private val tailBottomOffsetPx: Float,
     private val contentPadH: Int,
     private val contentPadV: Int,
+    shadowColor: Int = Color.TRANSPARENT,
+    shadowRadiusPx: Float = 0f,
+    shadowDyPx: Float = 0f,
     dashed: Boolean = false,
     dashWidthPx: Float = 0f,
     dashGapPx: Float = 0f
@@ -44,6 +49,9 @@ class SpeechBubbleDrawable(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = fillColor
+        if (shadowRadiusPx > 0f && shadowColor != Color.TRANSPARENT) {
+            setShadowLayer(shadowRadiusPx, 0f, shadowDyPx, shadowColor)
+        }
     }
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -79,9 +87,7 @@ class SpeechBubbleDrawable(
 
         val bodyW = (right - left).coerceAtLeast(1f)
         val bodyH = (bottom - top).coerceAtLeast(1f)
-        // 带尖角时圆角不超过高度的 1/3，确保即使单字短气泡（如「嗯」「Oui」）也有足够直边画清晰小箭头
-        val maxR = if (tailSide == TailSide.NONE) bodyH / 2f else bodyH / 3f
-        val r = minOf(cornerRadiusPx, bodyW / 2f, maxR).coerceAtLeast(0f)
+        val r = minOf(cornerRadiusPx, bodyW / 2f, bodyH / 2f).coerceAtLeast(0f)
 
         if (tailSide == TailSide.NONE) {
             arcRect.set(left, top, right, bottom)
@@ -89,54 +95,44 @@ class SpeechBubbleDrawable(
             return
         }
 
-        // 垂直直边范围 [top + r, bottom - r]；极短气泡时自动收缩箭头高度，绝不侵入圆角
-        val straightTop = top + r
-        val straightBottom = bottom - r
-        val availH = (straightBottom - straightTop).coerceAtLeast(0f)
-        val th = minOf(tailHeightPx, availH)
-        val tailBottomY = if (availH > th) {
-            (bottom - tailBottomOffsetPx).coerceIn(straightTop + th, straightBottom)
-        } else {
-            straightBottom
-        }
-        val tailTopY = (tailBottomY - th).coerceAtLeast(straightTop)
-        val tipY = (tailBottomY + th * 0.14f).coerceAtMost(bottom - halfStroke)
+        // 贴底角小尖角：沿底部圆角位置收出一个紧致平滑的小尖喙，底边平齐
+        val th = minOf(tailHeightPx, (bodyH - r).coerceAtLeast(0f))
+        val footInset = minOf(r * 0.72f, bodyW * 0.25f)
 
-        // 顺时针一笔绘出完整气泡 + 尖角
         path.moveTo(left + r, top)
         // 顶边 → 右上角
         path.lineTo(right - r, top)
         arcRect.set(right - 2f * r, top, right, top + 2f * r)
         path.arcTo(arcRect, 270f, 90f, false)
 
-        // 右边（如为 B 侧，无缝插入向右的漫画尖角）
-        if (tailSide == TailSide.RIGHT && th > 2f) {
+        if (tailSide == TailSide.RIGHT) {
+            // 右边向下到贴底角尖喙
             val tipX = b.right - halfStroke
+            val tailTopY = (bottom - th).coerceAtLeast(top + r)
             path.lineTo(right, tailTopY)
-            // 上沿略微外弧、下沿收紧，呈现精致的漫画对话框小箭头
-            path.quadTo(right + tailWidthPx * 0.42f, tailTopY + th * 0.72f, tipX, tipY)
-            path.quadTo(right + tailWidthPx * 0.34f, tailBottomY + th * 0.08f, right, tailBottomY)
-        }
+            // 外沿轻弧滑向右下角尖端，再平稳收进底边
+            path.quadTo(right, bottom - th * 0.16f, tipX, bottom)
+            path.quadTo(right + tailWidthPx * 0.12f, bottom, right - footInset, bottom)
 
-        // 右下角
-        path.lineTo(right, bottom - r)
-        arcRect.set(right - 2f * r, bottom - 2f * r, right, bottom)
-        path.arcTo(arcRect, 0f, 90f, false)
+            // 底边 → 左下角（标准圆角）
+            path.lineTo(left + r, bottom)
+            arcRect.set(left, bottom - 2f * r, left + 2f * r, bottom)
+            path.arcTo(arcRect, 90f, 90f, false)
+        } else {
+            // 右下角（标准圆角）
+            path.lineTo(right, bottom - r)
+            arcRect.set(right - 2f * r, bottom - 2f * r, right, bottom)
+            path.arcTo(arcRect, 0f, 90f, false)
 
-        // 底边 → 左下角
-        path.lineTo(left + r, bottom)
-        arcRect.set(left, bottom - 2f * r, left + 2f * r, bottom)
-        path.arcTo(arcRect, 90f, 90f, false)
-
-        // 左边（如为 A 侧，无缝插入向左的漫画尖角）
-        if (tailSide == TailSide.LEFT && th > 2f) {
+            // 底边向左到贴底角尖喙
             val tipX = b.left + halfStroke
-            path.lineTo(left, tailBottomY)
-            path.quadTo(left - tailWidthPx * 0.34f, tailBottomY + th * 0.08f, tipX, tipY)
-            path.quadTo(left - tailWidthPx * 0.42f, tailTopY + th * 0.72f, left, tailTopY)
+            val tailTopY = (bottom - th).coerceAtLeast(top + r)
+            path.lineTo(left + footInset, bottom)
+            path.quadTo(left - tailWidthPx * 0.12f, bottom, tipX, bottom)
+            path.quadTo(left, bottom - th * 0.16f, left, tailTopY)
         }
 
-        // 左上角闭合
+        // 左边向上 → 左上角闭合
         path.lineTo(left, top + r)
         arcRect.set(left, top, left + 2f * r, top + 2f * r)
         path.arcTo(arcRect, 180f, 90f, false)
@@ -152,10 +148,8 @@ class SpeechBubbleDrawable(
     }
 
     override fun getPadding(padding: Rect): Boolean {
-        val extraLeft = if (tailSide == TailSide.LEFT) tailWidthPx.toInt() else 0
-        val extraRight = if (tailSide == TailSide.RIGHT) tailWidthPx.toInt() else 0
-        padding.set(contentPadH + extraLeft, contentPadV, contentPadH + extraRight, contentPadV)
-        return true
+        // 内边距由 applyContentPadding 显式写入视图，避免 RippleDrawable / XML paddingStart 覆盖导致左右不对称
+        return false
     }
 
     override fun setAlpha(alpha: Int) {
@@ -183,12 +177,15 @@ class SpeechBubbleDrawable(
                     else -> R.color.bg_bubble_a
                 }
             )
-            val stroke = Ui.color(context, R.color.border_bubble)
+            val stroke = Ui.color(
+                context,
+                if (tailSide != TailSide.NONE && isSideB) R.color.border_bubble_b else R.color.border_bubble
+            )
+            val shadow = Ui.color(context, R.color.shadow_bubble)
             val strokeW = Ui.dim(context, R.dimen.stroke).toFloat()
             val radius = Ui.dim(context, R.dimen.radius_bubble).toFloat()
             val tailW = Ui.dim(context, R.dimen.bubble_tail_w).toFloat()
             val tailH = Ui.dim(context, R.dimen.bubble_tail_h).toFloat()
-            val tailOff = Ui.dim(context, R.dimen.bubble_tail_offset_bottom).toFloat()
             val padH = Ui.dim(context, R.dimen.bubble_pad)
             val padV = Ui.dim(context, R.dimen.bubble_pad_v)
 
@@ -200,9 +197,11 @@ class SpeechBubbleDrawable(
                 cornerRadiusPx = radius,
                 tailWidthPx = tailW,
                 tailHeightPx = tailH,
-                tailBottomOffsetPx = tailOff,
                 contentPadH = padH,
-                contentPadV = padV
+                contentPadV = padV,
+                shadowColor = shadow,
+                shadowRadiusPx = Ui.dp(context, 2.5f).toFloat(),
+                shadowDyPx = Ui.dp(context, 1f).toFloat()
             )
             val mask = SpeechBubbleDrawable(
                 tailSide = tailSide,
@@ -212,7 +211,6 @@ class SpeechBubbleDrawable(
                 cornerRadiusPx = radius,
                 tailWidthPx = tailW,
                 tailHeightPx = tailH,
-                tailBottomOffsetPx = tailOff,
                 contentPadH = padH,
                 contentPadV = padV
             )
@@ -220,6 +218,29 @@ class SpeechBubbleDrawable(
                 ColorStateList.valueOf(Ui.color(context, R.color.ripple)),
                 content,
                 mask
+            ).apply {
+                paddingMode = LayerDrawable.PADDING_MODE_STACK
+            }
+        }
+
+        /**
+         * 为气泡容器写入严格对称的内边距：
+         *  - 气泡描边内缘到文字的距离在左/右完全相等（均等于 `bubble_pad`）；
+         *  - 尖角所在一侧额外补偿 `bubble_tail_w`，避免 XML `paddingStart/End` 覆盖导致尖角侧文字贴边。
+         */
+        fun applyContentPadding(view: View, tailSide: TailSide) {
+            val ctx = view.context
+            val strokePx = ceil(Ui.dim(ctx, R.dimen.stroke).toDouble()).toInt()
+            val tailPx = ceil(Ui.dim(ctx, R.dimen.bubble_tail_w).toDouble()).toInt()
+            val padH = Ui.dim(ctx, R.dimen.bubble_pad)
+            val padV = Ui.dim(ctx, R.dimen.bubble_pad_v)
+            val extraStart = if (tailSide == TailSide.LEFT) tailPx else 0
+            val extraEnd = if (tailSide == TailSide.RIGHT) tailPx else 0
+            view.setPaddingRelative(
+                padH + strokePx + extraStart,
+                padV + strokePx,
+                padH + strokePx + extraEnd,
+                padV + strokePx
             )
         }
 
@@ -237,7 +258,6 @@ class SpeechBubbleDrawable(
             val radius = Ui.dim(context, R.dimen.radius_bubble).toFloat()
             val tailW = Ui.dim(context, R.dimen.bubble_tail_w).toFloat()
             val tailH = Ui.dim(context, R.dimen.bubble_tail_h).toFloat()
-            val tailOff = Ui.dim(context, R.dimen.bubble_tail_offset_bottom).toFloat()
             val padH = Ui.dim(context, R.dimen.bubble_pad)
             val padV = Ui.dim(context, R.dimen.bubble_pad_v)
 
@@ -249,7 +269,6 @@ class SpeechBubbleDrawable(
                 cornerRadiusPx = radius,
                 tailWidthPx = tailW,
                 tailHeightPx = tailH,
-                tailBottomOffsetPx = tailOff,
                 contentPadH = padH,
                 contentPadV = padV,
                 dashed = true,
