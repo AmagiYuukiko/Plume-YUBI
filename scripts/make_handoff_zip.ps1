@@ -4,7 +4,7 @@
 
 param(
     [string]$Repo = (Split-Path -Parent $PSScriptRoot),
-    [string]$Version = "1.6.1",
+    [string]$Version = "2.0.0",
     [string]$Tag = "Yubi"
 )
 

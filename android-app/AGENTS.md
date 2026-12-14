@@ -6,7 +6,7 @@
 
 纯端侧的 Android App：把「麦克风 / 音频文件 / 系统内录」的音频用 sherpa-onnx 上的 ASR 模型转成法文，再按需翻译成中文。**所有识别在手机本地完成**，翻译可以选云端（Gemini / Google / MyMemory）或纯端侧（OPUS-MT 两段级联 / NLLB-600M）。
 
-- 包名 `com.yg.frenchasr`，应用名 `语笔`，当前版本 `1.6.1`（versionCode 9）
+- 包名 `com.yg.frenchasr`，应用名 `语笔`，当前版本 `2.0.0`（versionCode 10）
 - 单 Activity + 四个页面（转写 / 模型与输入 / 翻译 / 切句与参数），**没有 Fragment / ViewPager / 多 Activity**
 - Kotlin 2.0.21 / AGP 8.7.3 / compileSdk 35 / minSdk 26 / 只打 `arm64-v8a`
 - 代码规模：主代码约 4.7k 行 Kotlin（`MainActivity.kt` 1360 行，模型管理对话框已拆到 `ui/ModelDialogView.kt` 348 行）+ 约 1.2k 行单测；9 个套件 56 个用例（本页快照）+ 新增 `cloud/HttpClientTest`、`core/SettingsDefaultsTest`，另有并行新增的 `asr/`、`audio/` 套件

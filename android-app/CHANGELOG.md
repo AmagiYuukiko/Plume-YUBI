@@ -2,6 +2,13 @@
 
 > 版本号跟着 APK 走（`app/build.gradle.kts` 的 `versionCode` / `versionName`）。
 
+## 2.0.0 — 2026-12-14（versionCode 10）
+
+- 极简消费级双语气泡 UI 重构：暖白纸感主界面 + 左滑工作台抽屉 + 历史会话抽屉
+- 新增悬浮窗实时字幕、双语双向对话、说话人分离与模型下载、Cloud ASR 与档位滑块
+- 国内售卖版增强：手机性能体检、.yubipack 一键直开导入、国内镜像优先下载
+- 底层瘦身与加固：ORT 1.28 去重使 APK 体积减半、ProGuard 规则与多项稳定性修复
+
 ## 1.6.1 — 2026-12-05（versionCode 9）
 
 **改名**

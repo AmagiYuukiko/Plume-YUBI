@@ -44,8 +44,8 @@ android {
         applicationId = "com.yg.frenchasr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.6.1"
+        versionCode = 10
+        versionName = "2.0.0"
         // 只交付 arm64-v8a（骁龙 8 Elite），控制安装包体积
         ndk { abiFilters += listOf("arm64-v8a") }
     }
