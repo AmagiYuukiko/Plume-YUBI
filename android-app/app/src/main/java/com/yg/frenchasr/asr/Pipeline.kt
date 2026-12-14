@@ -440,12 +440,29 @@ class Pipeline internal constructor(
     fun stop() {
         running = false
         runCatching { previewer?.shutdownNow() }
-        runCatching { worker?.shutdown() }
-        runCatching { worker?.awaitTermination(3, TimeUnit.SECONDS) }
-        runCatching { onlineStream?.release() }
-        onlineStream = null
         previewer = null
+        val w = worker
         worker = null
+        val streamToRelease = onlineStream
+        onlineStream = null
+        if (w != null) {
+            if (streamToRelease != null) {
+                runCatching {
+                    w.execute {
+                        runCatching { streamToRelease.release() }
+                    }
+                }
+            }
+            runCatching { w.shutdown() }
+            val terminated = runCatching { w.awaitTermination(3, TimeUnit.SECONDS) }.getOrDefault(false)
+            if (!terminated) {
+                // Worker is still running native inference; do NOT release stream on caller thread
+                // to avoid native use-after-free. The queued release task will run when inference exits.
+                runCatching { w.shutdownNow() }
+            }
+        } else if (streamToRelease != null) {
+            runCatching { streamToRelease.release() }
+        }
     }
 
     companion object {

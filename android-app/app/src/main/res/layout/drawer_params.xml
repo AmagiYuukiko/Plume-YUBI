@@ -645,6 +645,33 @@
                     android:lineSpacingExtra="2dp"
                     android:textColor="@color/text_muted"
                     android:textSize="@dimen/fs_micro" />
+
+                <ProgressBar
+                    android:id="@+id/pbDiarizationDownload"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="6dp"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:max="100"
+                    android:progress="0"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/btnDiarizationAction"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2_5"
+                    android:background="@drawable/bg_pill_ready"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingStart="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="6dp"
+                    android:text="一键下载分离模型（~45 MB）"
+                    android:textColor="@color/status_ready"
+                    android:textSize="@dimen/fs_caption" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

@@ -509,7 +509,10 @@ public actor SherpaAsrEngine: AsrEngineProtocol {
             guard let rec = SherpaOnnxCreateOnlineRecognizer(&cCfg) else {
                 throw SherpaEngineError.modelLoadFailed(config.modelId)
             }
-            let stream = SherpaOnnxCreateOnlineStream(rec)
+            guard let stream = SherpaOnnxCreateOnlineStream(rec) else {
+                SherpaOnnxDestroyOnlineRecognizer(rec)
+                throw SherpaEngineError.modelLoadFailed("\(config.modelId): failed to create online stream")
+            }
             onlineBox = OnlineRecognizerBox(rec, stream: stream)
             currentConfig = config
             return

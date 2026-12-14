@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.GestureDetector
 import android.view.Gravity
@@ -26,6 +27,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
@@ -72,6 +74,7 @@ import com.yg.frenchasr.core.BilingualRouter
 import com.yg.frenchasr.core.ChatSession
 import com.yg.frenchasr.core.DeviceProbe
 import com.yg.frenchasr.core.DeviceReport
+import com.yg.frenchasr.core.DiarizationDownload
 import com.yg.frenchasr.core.DiarizationModels
 import com.yg.frenchasr.core.FinalLine
 import com.yg.frenchasr.core.Fmt
@@ -84,6 +87,7 @@ import com.yg.frenchasr.core.ModelKind
 import com.yg.frenchasr.core.ModelSpec
 import com.yg.frenchasr.core.ModelSpecs
 import com.yg.frenchasr.core.OnboardingFlow
+import com.yg.frenchasr.core.OverlaySource
 import com.yg.frenchasr.core.Prefs
 import com.yg.frenchasr.core.RouteDecision
 import com.yg.frenchasr.core.SavedTurn
@@ -99,6 +103,7 @@ import com.yg.frenchasr.core.Ui
 import com.yg.frenchasr.core.YubiPack
 import com.yg.frenchasr.ui.ChatAdapter
 import com.yg.frenchasr.ui.ChatItem
+import com.yg.frenchasr.ui.FloatingSubtitleController
 import com.yg.frenchasr.ui.InlineModelListController
 import com.yg.frenchasr.ui.ModelImportController
 import com.yg.frenchasr.ui.OnboardingDialogController
@@ -146,12 +151,21 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private var settings: AsrSettings = AsrSettings()
     private val translateJobs = CopyOnWriteArrayList<Job>()
     private var diarizationJob: Job? = null
+    private var diarizationDownloadJob: ModelManager.DiarizationJob? = null
     private val diarizationBufLock = Any()
     private val diarizationChunks = ArrayList<ShortArray>()
     private var diarizationSamples = 0
     private var seq = 0L
     private var audioSec = 0.0
     private var modelLoading = false
+    @Volatile private var activityDestroyed = false
+    private var modelLoadGen = 0L
+    private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "model-load").apply { isDaemon = true }
+    }
+    private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "session-persist").apply { isDaemon = true }
+    }
     private var autotest = false
     private var autotestChecked = false
     private var autotestStarted = false
@@ -190,6 +204,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private lateinit var btnSpeakB: TextView
     private lateinit var chatAdapter: ChatAdapter
     private var onboarding: OnboardingDialogController? = null
+    private var floatingOverlay: FloatingSubtitleController? = null
 
     // ───── 左侧历史对话栏 ─────
     private lateinit var rvSessions: RecyclerView
@@ -286,6 +301,8 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private lateinit var swDiarization: Switch
     private lateinit var spDiarizationClusters: Spinner
     private lateinit var tvDiarizationState: TextView
+    private lateinit var pbDiarizationDownload: ProgressBar
+    private lateinit var btnDiarizationAction: TextView
 
     /** applySettingsToUi() 回填控件期间为 true：不弹隐私确认、不重复存盘 */
     private var syncingUi = false
@@ -555,6 +572,8 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         swDiarization = findViewById(R.id.swDiarization)
         spDiarizationClusters = findViewById(R.id.spDiarizationClusters)
         tvDiarizationState = findViewById(R.id.tvDiarizationState)
+        pbDiarizationDownload = findViewById(R.id.pbDiarizationDownload)
+        btnDiarizationAction = findViewById(R.id.btnDiarizationAction)
 
         spSpeed.adapter = compactSpinnerAdapter(speedLabels.toList())
         spTarget.adapter = compactSpinnerAdapter(targetCodes.map { Gemini.targetName(it) })
@@ -779,6 +798,9 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         }
         findViewById<View>(R.id.btnNewSession).setOnClickListener {
             startNewSession()
+        }
+        findViewById<ImageButton>(R.id.btnOverlayTop).setOnClickListener {
+            toggleFloatingOverlay()
         }
         findViewById<ImageButton>(R.id.btnExportTop).setOnClickListener {
             showTopExportMenu()
@@ -1066,8 +1088,11 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             saveSettings()
             updateDiarizationUi()
             if (v && !DiarizationModels.isInstalled(models.root)) {
-                toast("请先将说话人分离模型放入 models/diarization/ 目录")
+                toast("点击下方「一键下载分离模型（~${DiarizationDownload.TOTAL_APPROX_MB} MB）」即可启用")
             }
+        }
+        btnDiarizationAction.setOnClickListener {
+            onDiarizationActionClick()
         }
         spDiarizationClusters.onItemSelectedListener = object : SimpleItemSelected() {
             override fun onSelected(position: Int) {
@@ -1888,19 +1913,23 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             return
         }
         modelLoading = true
+        val gen = ++modelLoadGen
         stopPipeline()
         setState("加载中", Ui.Tone.ACCENT)
         val loadLang = desiredEngineLanguage(s)
-        android.util.Log.i("ASR", "load begin: ${s.modelId} threads=${s.threads} lang=$loadLang")
-        Thread({
+        android.util.Log.i("ASR", "load begin: ${s.modelId} threads=${s.threads} lang=$loadLang gen=$gen")
+        modelLoadExecutor.execute {
+            if (activityDestroyed || gen != modelLoadGen) return@execute
             val ok = try {
                 engine.ensure(s.modelId, models.root, s.threads, loadLang, s.hotwords, assets)
             } catch (t: Throwable) {
                 android.util.Log.e("ASR", "load failed", t)
                 false
             }
-            android.util.Log.i("ASR", "load done ok=$ok ms=${engine.loadMs} err=${engine.loadError}")
+            android.util.Log.i("ASR", "load done ok=$ok ms=${engine.loadMs} err=${engine.loadError} gen=$gen")
+            if (activityDestroyed || gen != modelLoadGen) return@execute
             runOnUiThread {
+                if (activityDestroyed || isFinishing || isDestroyed || gen != modelLoadGen) return@runOnUiThread
                 modelLoading = false
                 if (ok) {
                     setState("已就绪", Ui.Tone.OK)
@@ -1913,7 +1942,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                 updateModelCard()
                 onResult?.invoke(ok)
             }
-        }, "model-load").start()
+        }
     }
 
     private fun rebuildPipeline() {
@@ -2354,17 +2383,36 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
     private fun startPlaybackCapture(resultData: Intent) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         stopAllSources()
+        CaptureService.start(this, "系统声音内录中", isMediaProjection = true)
         val mgr = getSystemService(MediaProjectionManager::class.java)
         val projection = mgr.getMediaProjection(RESULT_OK, resultData) ?: run {
+            CaptureService.stop(this)
             toast("无法获取投屏授权")
             return
         }
-        CaptureService.start(this, "系统声音内录中")
         resetDiarizationBuffer()
-        val p = PlaybackCapture(this, { pcm ->
-            appendDiarizationAudio(pcm)
-            pipeline?.accept(pcm)
-        }, { err -> runOnUiThread { toast(err) } })
+        val p = PlaybackCapture(
+            ctx = this,
+            onPcm = { pcm ->
+                appendDiarizationAudio(pcm)
+                pipeline?.accept(pcm)
+            },
+            onError = { err ->
+                runOnUiThread {
+                    toast(err)
+                    if (err.contains("静音")) {
+                        floatingOverlay?.showSilenceWarning("当前应用禁止内录")
+                    }
+                }
+            },
+            onSilenceDetected = { sec ->
+                runOnUiThread {
+                    floatingOverlay?.showSilenceWarning(
+                        "已静音 ${String.format(Locale.US, "%.1f", sec)} 秒 · 当前应用禁止内录"
+                    )
+                }
+            }
+        )
         if (p.start(projection)) {
             playback = p
             setSourceStatus("系统内录中…")
@@ -2414,6 +2462,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         chatAdapter.setDraft(buildDraftItem("", speaking = false))
         updateEmptyHint()
         scrollToLatest()
+        floatingOverlay?.updateRecording(true, currentOverlaySource())
     }
 
     private fun stopAllSources(keepPendingDraft: Boolean = false) {
@@ -2426,6 +2475,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         setSourceStatus("")
         btnRecord.setAudioLevel(0f, false)
         btnRecord.setRecording(false)
+        floatingOverlay?.updateRecording(false, currentOverlaySource())
         lastSpeaking = null
         ui.removeCallbacks(draftCleanupRunnable)
         if (keepPendingDraft || (settings.model.isCloud && finalPending)) {
@@ -2466,6 +2516,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             currentDraftText = text
             if (currentDraftWallTime.isEmpty()) currentDraftWallTime = nowClock()
             chatAdapter.setDraft(buildDraftItem(text, speaking = true))
+            floatingOverlay?.updateDraft(text)
             updateEmptyHint()
             scrollToLatest()
             lastInferText = "推理 ${ms}ms"
@@ -2549,6 +2600,12 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             )
 
             chatAdapter.addFinal(finalItem)
+            floatingOverlay?.addFinal(
+                id = line.id,
+                sourceText = line.text,
+                langTag = line.language,
+                translating = warning == null && shouldTranslate
+            )
             persistCurrentSession()
 
             // 连续录音中自动准备下一句草稿气泡；已停止则移除草稿气泡
@@ -2684,6 +2741,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                         error = null
                     )
                 }
+                floatingOverlay?.updateTranslation(line.id, r.translation)
                 persistCurrentSession()
                 tvGeminiState.text = "上次翻译 ${r.ms} ms · ${r.model} → ${r.target}"
                 if (autotest) {
@@ -2695,6 +2753,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                 chatAdapter.updateFinal(line.id) { item ->
                     item.copy(translating = false, error = r.error)
                 }
+                floatingOverlay?.markTranslationFailed(line.id)
                 if (autotest) autotestLog("TRANSLATION $engineId FAILED ${r.error.take(120)}")
             }
         }
@@ -2865,7 +2924,11 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
             customTitle = !currentSessionCustomTitle.isNullOrBlank(),
             turns = turns
         )
-        sessionStore.save(session)
+        runCatching {
+            persistExecutor.execute {
+                runCatching { sessionStore.save(session) }
+            }
+        }
     }
 
     private fun refreshHistoryList() {
@@ -3170,21 +3233,88 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
 
     private fun updateDiarizationUi() {
         if (!::tvDiarizationState.isInitialized) return
+        val downloading = diarizationDownloadJob != null
         val installed = DiarizationModels.isInstalled(models.root)
         val warn = if (settings.diarizationEnabled) {
             DiarizationModels.ramWarning(settings.model, totalDeviceRamMb())
         } else {
             null
         }
-        val baseText = if (installed) {
-            "分离模型已就绪（Pyannote-3.0 + 3D-Speaker，约 ${DiarizationModels.ESTIMATED_RAM_MB} MB 内存）"
+        if (!downloading) {
+            pbDiarizationDownload.visibility = View.GONE
+            val baseText = if (installed) {
+                "分离模型已就绪（Pyannote-3.0 + 3D-Speaker，约 ${DiarizationModels.ESTIMATED_RAM_MB} MB 内存，跑完自动释放）"
+            } else {
+                "未安装分离模型（合计约 ${DiarizationDownload.TOTAL_APPROX_MB} MB，支持国内镜像断点续传与 SHA-256 校验）"
+            }
+            tvDiarizationState.text = if (warn != null) "$baseText\n⚠ $warn" else baseText
+            tvDiarizationState.setTextColor(
+                Ui.color(this, if (warn != null) R.color.status_warning else R.color.text_muted)
+            )
+            btnDiarizationAction.text = if (installed) {
+                "删除分离模型"
+            } else {
+                "一键下载分离模型（~${DiarizationDownload.TOTAL_APPROX_MB} MB）"
+            }
+            btnDiarizationAction.setTextColor(
+                Ui.color(this, if (installed) R.color.text_secondary else R.color.status_ready)
+            )
         } else {
-            "未检测到分离模型：需将 ${DiarizationModels.SEG_DIR} 与 ${DiarizationModels.EMB_FILE} 放入 models/diarization/"
+            pbDiarizationDownload.visibility = View.VISIBLE
+            btnDiarizationAction.text = "取消下载"
+            btnDiarizationAction.setTextColor(Ui.color(this, R.color.status_warning))
         }
-        tvDiarizationState.text = if (warn != null) "$baseText\n⚠ $warn" else baseText
-        tvDiarizationState.setTextColor(
-            Ui.color(this, if (warn != null) R.color.status_warning else R.color.text_muted)
+    }
+
+    private fun onDiarizationActionClick() {
+        val activeJob = diarizationDownloadJob
+        if (activeJob != null) {
+            activeJob.cancel()
+            return
+        }
+        if (DiarizationModels.isInstalled(models.root)) {
+            AlertDialog.Builder(this)
+                .setTitle("删除说话人分离模型")
+                .setMessage("删除后将释放约 ${DiarizationDownload.TOTAL_APPROX_MB} MB 存储空间，可随时重新下载。")
+                .setPositiveButton("删除") { _, _ ->
+                    diarizer.release()
+                    models.deleteDiarization()
+                    updateDiarizationUi()
+                    toast("已删除说话人分离模型")
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        pbDiarizationDownload.progress = 0
+        pbDiarizationDownload.visibility = View.VISIBLE
+        tvDiarizationState.setTextColor(Ui.color(this, R.color.text_muted))
+        tvDiarizationState.text = "准备下载说话人分离两件套…"
+        val job = models.downloadDiarization(
+            preferChinaMirrors = true,
+            onProgress = { p ->
+                runOnUiThread {
+                    pbDiarizationDownload.visibility = View.VISIBLE
+                    pbDiarizationDownload.progress = p.overallPercent
+                    val detail = if (p.stage.isNotBlank()) " · ${p.stage}" else ""
+                    tvDiarizationState.text = "${p.stepText}（${p.overallPercent}%）$detail"
+                }
+            },
+            onDone = { ok, msg ->
+                runOnUiThread {
+                    diarizationDownloadJob = null
+                    updateDiarizationUi()
+                    toast(msg)
+                    if (ok && !settings.diarizationEnabled) {
+                        settings = settings.copy(diarizationEnabled = true).sanitized()
+                        saveSettings()
+                        applySettingsToUi()
+                    }
+                }
+            }
         )
+        diarizationDownloadJob = job.start()
+        updateDiarizationUi()
     }
 
     private fun resetDiarizationBuffer() {
@@ -3241,9 +3371,14 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
                     threshold = s.diarizationThreshold
                 )
                 if (!ok) return@withContext null
-                val segs = diarizer.diarize(pcm)
-                if (segs.isEmpty()) return@withContext null
-                SpeakerAssigner.assign(lines, segs)
+                try {
+                    val segs = diarizer.diarize(pcm)
+                    if (segs.isEmpty()) return@withContext null
+                    SpeakerAssigner.assign(lines, segs)
+                } finally {
+                    // 跑完立即释放 ~260 MB 说话人分离模型内存，不影响后续 ASR 运行
+                    diarizer.release()
+                }
             }
             if (labeled != null) {
                 chatAdapter.applySpeakerLabels(labeled)
@@ -3257,12 +3392,102 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         }
     }
 
+    // ══════════════════════ 全局实时同传悬浮窗 ══════════════════════
+
+    private fun currentOverlaySource(): OverlaySource = when {
+        playback?.isRunning == true -> OverlaySource.SYSTEM
+        mic?.isRunning == true -> OverlaySource.MIC
+        selectedSource == InputSource.SYSTEM -> OverlaySource.SYSTEM
+        else -> OverlaySource.MIC
+    }
+
+    private fun ensureOverlayController(): FloatingSubtitleController {
+        floatingOverlay?.let { return it }
+        return FloatingSubtitleController(
+            ctx = applicationContext,
+            onToggleRecord = {
+                ui.post {
+                    if (isCaptureActive()) {
+                        if (mic?.isRunning == true) pipeline?.flush()
+                        stopAllSources(keepPendingDraft = currentDraftText.isNotBlank())
+                    } else if (currentOverlaySource() == OverlaySource.SYSTEM) {
+                        bringAppToFront()
+                        openSystemCapture()
+                    } else {
+                        toggleMic()
+                    }
+                }
+            },
+            onSwitchSource = { next ->
+                ui.post {
+                    val wasRecording = isCaptureActive()
+                    if (wasRecording) stopAllSources()
+                    selectedSource = if (next == OverlaySource.SYSTEM) InputSource.SYSTEM else InputSource.MIC
+                    updateInputSourceUi()
+                    floatingOverlay?.updateRecording(false, next)
+                    if (next == OverlaySource.SYSTEM) {
+                        bringAppToFront()
+                        openSystemCapture()
+                    } else {
+                        toggleMic()
+                    }
+                }
+            },
+            onOpenApp = { ui.post { bringAppToFront() } },
+            onClosed = { ui.post { toast("已关闭同传悬浮窗") } }
+        ).also { floatingOverlay = it }
+    }
+
+    private fun bringAppToFront() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(intent)
+    }
+
+    private fun toggleFloatingOverlay() {
+        val ctrl = ensureOverlayController()
+        if (ctrl.isShowing) {
+            ctrl.hide()
+            toast("已关闭同传悬浮窗")
+            return
+        }
+        if (!ctrl.canDrawOverlays()) {
+            AlertDialog.Builder(this)
+                .setTitle("开启同传悬浮窗")
+                .setMessage("需要授予「悬浮窗 / 显示在其他应用上层」权限，用于看视频、网课、会议或外放通话时实时显示双语字幕。")
+                .setPositiveButton("去授权") { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivityForResult(intent, REQ_OVERLAY)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        ctrl.show(initialRecording = isCaptureActive(), initialSource = currentOverlaySource())
+        toast("已开启同传悬浮窗（可拖动，点「—」收起为边缘胶囊）")
+    }
+
     override fun onDestroy() {
+        activityDestroyed = true
+        modelLoadGen++
         persistCurrentSession()
+        runCatching {
+            persistExecutor.shutdown()
+            persistExecutor.awaitTermination(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        runCatching { modelLoadExecutor.shutdownNow() }
         pendingDownloadJob?.cancel()
         pendingDownloadJob = null
         cancelTranslations()
         diarizationJob?.cancel()
+        diarizationDownloadJob?.cancel()
+        diarizationDownloadJob = null
+        floatingOverlay?.hide()
+        floatingOverlay = null
         onboarding?.dismiss()
         if (::importController.isInitialized) importController.dismiss()
         if (::inlineModels.isInitialized) inlineModels.cancelAll()
@@ -3299,6 +3524,15 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         when (requestCode) {
             REQ_FILE -> if (resultCode == RESULT_OK) data?.data?.let { startFileStreaming(it) }
             REQ_PROJ -> if (resultCode == RESULT_OK && data != null) startPlaybackCapture(data) else toast("未授予内录权限")
+            REQ_OVERLAY -> {
+                val ctrl = ensureOverlayController()
+                if (ctrl.canDrawOverlays()) {
+                    ctrl.show(initialRecording = isCaptureActive(), initialSource = currentOverlaySource())
+                    toast("同传悬浮窗已开启")
+                } else {
+                    toast("未授予悬浮窗权限")
+                }
+            }
             REQ_IMPORT_PACK -> if (resultCode == RESULT_OK && data != null) {
                 val uris = ArrayList<Uri>()
                 data.data?.let { uris += it }
@@ -3337,6 +3571,7 @@ class MainActivity : AppCompatActivity(), Pipeline.Listener {
         private const val REQ_FILE = 2010
         private const val REQ_PROJ = 2011
         private const val REQ_IMPORT_PACK = 2012
+        private const val REQ_OVERLAY = 2013
 
         /** 说话人分离最多缓存 10 分钟 16 kHz 单声道 PCM（约 38 MB），关闭开关时零开销 */
         private const val MAX_DIARIZATION_SAMPLES = 16000 * 60 * 10

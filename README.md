@@ -81,6 +81,16 @@
 
 PC 对照（同 6 句 / 457 字符、4 线程）：OPUS 156.6 char/s，NLLB 118.6 char/s。
 
+## 多端状态
+
+仓库目前同时包含三条产品线，成熟度不同：
+
+| 端 | 目录 | 现状 |
+|---|---|---|
+| **Android** | `android-app/` | **主力可用**。离线多模型转写 + 端侧/云端翻译，功能最完整，已覆盖构建、单测与真机回归流程。 |
+| **Python 桌面工作台** | `app/`、`scripts/serve.py`、`static/` | **本地辅助 / 实验**。FastAPI + sherpa-onnx CPU 推理，适合在电脑上试用模型、对照效果；默认仅监听 `127.0.0.1`，绑定非回环地址时必须设置 `YUBI_WEB_TOKEN` 并在敏感接口通过 `Authorization: Bearer <token>` 或 `X-Yubi-Token` 鉴权。 |
+| **iOS（SwiftPM）** | `ios-app/` | **核心引擎与单测就绪，暂未上架 App Store**。包含 `PlumeCore` / `PlumeEngine` 与 `swift test` 单测（CI 在 `macos-latest` 运行）；尚未提供完整上架 App 工程，App target 集成时需配置 `NSMicrophoneUsageDescription` 与 `PrivacyInfo.xcprivacy`。 |
+
 ## 架构
 
 单 Activity + 四页（无 Fragment / ViewPager），业务与 UI 分开：

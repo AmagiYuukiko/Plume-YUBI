@@ -25,6 +25,9 @@ object YubiPack {
     const val MANIFEST_NAME: String = "yubipack.json"
     /** 防 Zip 炸弹硬上限：单个离线模型包解压总量不超过 10 GB */
     const val MAX_EXTRACT_BYTES: Long = 10L * 1024L * 1024L * 1024L
+    const val MAX_EXTRACT_FILES: Int = 5000
+    const val MAX_SINGLE_FILE_BYTES: Long = 2L * 1024L * 1024L * 1024L
+    const val MAX_COMPRESSION_RATIO: Long = 1000L
 
     enum class ArchiveKind { YUBIPACK_ZIP, RAW_ZIP, TAR_BZ2, UNKNOWN }
 
@@ -79,9 +82,9 @@ object YubiPack {
     fun isSafeRelativePath(rawPath: String): Boolean {
         if (rawPath.isBlank()) return false
         val p = rawPath.replace('\\', '/')
-        if (p.startsWith("/") || p.contains(":")) return false
-        val parts = p.split('/')
-        return parts.none { it == ".." }
+        if (p.startsWith("/") || p.startsWith("~") || p.contains(":")) return false
+        val parts = p.trimEnd('/').split('/')
+        return parts.none { it == ".." || it == "." || it.isBlank() }
     }
 
     /** 按文件头魔数探测归档类型（兼容微信把扩展名改成 `.yubipack.1` 的情况） */
@@ -223,14 +226,20 @@ object YubiPack {
 
             var totalUncompressed = 0L
             val zipEntries = zf.entries()
+            var zipEntriesCount = 0
             while (zipEntries.hasMoreElements()) {
                 val ze = zipEntries.nextElement()
+                if (++zipEntriesCount > MAX_EXTRACT_FILES) throw IOException("安全拦截：文件数量超过上限")
                 if (!isSafeRelativePath(ze.name)) {
                     throw IOException("安全拦截：模型包包含越界路径 ${ze.name}")
                 }
+                if (!ze.isDirectory && ze.size > MAX_SINGLE_FILE_BYTES) throw IOException("安全拦截：单文件超过上限")
+                if (!ze.isDirectory && ze.compressedSize > 0 && ze.size > ze.compressedSize * MAX_COMPRESSION_RATIO)
+                    throw IOException("安全拦截：压缩比异常，疑似压缩炸弹")
                 if (!ze.isDirectory && ze.size > 0) {
                     totalUncompressed += ze.size
                 }
+                if (totalUncompressed > MAX_EXTRACT_BYTES) throw IOException("安全拦截：解压体积超过上限")
             }
             val manifestMb = manifest.entries.sumOf { it.unpackedMb.toLong() }
             val actualMb = (totalUncompressed / (1024L * 1024L)).coerceAtLeast(1L)
@@ -254,13 +263,19 @@ object YubiPack {
         var totalSize = 0L
         ZipFile(file).use { zf ->
             val en = zf.entries()
+            var count = 0
             while (en.hasMoreElements()) {
                 val ze = en.nextElement()
+                if (++count > MAX_EXTRACT_FILES) throw IOException("安全拦截：文件数量超过上限")
                 if (!isSafeRelativePath(ze.name)) {
                     throw IOException("安全拦截：压缩包包含越界路径 ${ze.name}")
                 }
                 paths += ze.name.replace('\\', '/')
+                if (!ze.isDirectory && ze.size > MAX_SINGLE_FILE_BYTES) throw IOException("安全拦截：单文件超过上限")
+                if (!ze.isDirectory && ze.compressedSize > 0 && ze.size > ze.compressedSize * MAX_COMPRESSION_RATIO)
+                    throw IOException("安全拦截：压缩比异常，疑似压缩炸弹")
                 if (!ze.isDirectory && ze.size > 0) totalSize += ze.size
+                if (totalSize > MAX_EXTRACT_BYTES) throw IOException("安全拦截：解压体积超过上限")
             }
         }
         val detected = detectEntriesFromPaths(paths)
@@ -479,13 +494,20 @@ object YubiPack {
         var totalBytes = 0L
         ZipFile(archiveFile).use { zf ->
             val en = zf.entries()
+            var archiveEntryCount = 0
             while (en.hasMoreElements()) {
                 val ze = en.nextElement()
+                if (++archiveEntryCount > MAX_EXTRACT_FILES) throw IOException("安全拦截：文件数量超过上限")
+                if (!ze.isDirectory && ze.size > MAX_SINGLE_FILE_BYTES) throw IOException("安全拦截：单文件超过上限")
+                if (!ze.isDirectory && ze.compressedSize > 0 && ze.size > ze.compressedSize * MAX_COMPRESSION_RATIO)
+                    throw IOException("安全拦截：压缩比异常，疑似压缩炸弹")
                 if (!ze.isDirectory && ze.name != MANIFEST_NAME && ze.size > 0) {
                     totalBytes += ze.size
+                    if (totalBytes > MAX_EXTRACT_BYTES) throw IOException("安全拦截：解压体积超过上限")
                 }
             }
             val verifiedPaths = HashSet<String>()
+            val seenTargets = HashSet<String>()
             var doneBytes = 0L
             var fileCount = 0
             var lastReport = 0L
@@ -511,6 +533,7 @@ object YubiPack {
                 if (!outFile.canonicalPath.startsWith(staging.canonicalPath + File.separator)) {
                     throw IOException("安全拦截：路径越界 $rel")
                 }
+                if (!seenTargets.add(outFile.canonicalPath)) throw IOException("安全拦截：重复归一化目标路径 $rel")
 
                 if (ze.isDirectory) {
                     outFile.mkdirs()
@@ -576,17 +599,20 @@ object YubiPack {
         val totalArchiveBytes = archiveFile.length().coerceAtLeast(1L)
         var doneBytes = 0L
         var fileCount = 0
+        val seenTargets = HashSet<String>()
         var lastReport = 0L
         val buf = ByteArray(256 * 1024)
 
         FileInputStream(archiveFile).use { fin ->
             BZip2CompressorInputStream(fin, true).use { bz ->
                 TarArchiveInputStream(bz).use { tar ->
-                    var entry = tar.nextEntry
+                    var entry = tar.nextTarEntry
                     while (entry != null) {
                         if (isCancelled()) throw IOException("已取消导入")
-                        val raw = entry.name.replace('\\', '/').trimStart('/')
-                        if (raw.isNotEmpty() && isSafeRelativePath(raw)) {
+                        val raw = entry.name.replace('\\', '/')
+                        if (!isSafeRelativePath(raw) || entry.isSymbolicLink || entry.isLink || entry.isBlockDevice || entry.isCharacterDevice || entry.isFIFO)
+                            throw IOException("安全拦截：tar 包含非法条目 $raw")
+                        if (raw.isNotEmpty()) {
                             // 保留顶层目录名（因为官方 sherpa-onnx-*.tar.bz2 顶层目录就是 spec.dirName）
                             val targetRel = if (raw.contains('/')) {
                                 raw
@@ -599,9 +625,14 @@ object YubiPack {
                             if (!outFile.canonicalPath.startsWith(staging.canonicalPath + File.separator)) {
                                 throw IOException("安全拦截：路径越界 $raw")
                             }
+                            if (!seenTargets.add(outFile.canonicalPath)) throw IOException("安全拦截：重复归一化目标路径 $raw")
+                            if (++fileCount > MAX_EXTRACT_FILES) throw IOException("安全拦截：文件数量超过上限")
                             if (entry.isDirectory) {
                                 outFile.mkdirs()
+                            } else if (!entry.isFile) {
+                                throw IOException("安全拦截：tar 包含特殊文件 $raw")
                             } else {
+                                if (entry.size > MAX_SINGLE_FILE_BYTES) throw IOException("安全拦截：单文件超过上限")
                                 outFile.parentFile?.mkdirs()
                                 FileOutputStream(outFile).use { out ->
                                     while (true) {
@@ -620,10 +651,9 @@ object YubiPack {
                                         }
                                     }
                                 }
-                                fileCount++
                             }
                         }
-                        entry = tar.nextEntry
+                        entry = tar.nextTarEntry
                     }
                 }
             }

@@ -1,9 +1,17 @@
 package com.yg.frenchasr.core
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 设置持久化：ASR 参数走 JSON，Gemini Key 单独存（本地明文，界面掩码显示）。
+ * 设置持久化：ASR 参数走 JSON，Gemini/Cloud Key 使用 Android Keystore AES/GCM。
  */
 class Prefs(ctx: Context) {
 
@@ -19,8 +27,19 @@ class Prefs(ctx: Context) {
         }
 
     var geminiKey: String
-        get() = sp.getString(KEY_GEMINI, "") ?: ""
-        set(value) = sp.edit().putString(KEY_GEMINI, value.trim()).apply()
+        get() {
+            val stored = sp.getString(KEY_GEMINI, "") ?: ""
+            if (stored.isBlank()) return ""
+            if (stored.startsWith(ENCRYPTED_PREFIX)) return decrypt(stored)
+            val legacy = stored.trim()
+            if (legacy.isNotEmpty()) encrypt(legacy)?.let { sp.edit().putString(KEY_GEMINI, it).apply() }
+            return legacy
+        }
+        set(value) {
+            val trimmed = value.trim()
+            val encoded = if (trimmed.isEmpty()) "" else encrypt(trimmed) ?: trimmed
+            sp.edit().putString(KEY_GEMINI, encoded).apply()
+        }
 
     var geminiKeyRemembered: Boolean
         get() = sp.getBoolean(KEY_GEMINI_SAVE, true)
@@ -39,6 +58,11 @@ class Prefs(ctx: Context) {
     var cloudAsrConsented: Boolean
         get() = sp.getBoolean(KEY_CLOUD_ASR_CONSENT, false)
         set(value) = sp.edit().putBoolean(KEY_CLOUD_ASR_CONSENT, value).apply()
+
+    /** 云端能力总门禁，默认拒绝；网络层仍需显式检查。 */
+    var cloudConsentGranted: Boolean
+        get() = sp.getBoolean(KEY_CLOUD_CONSENT_GRANTED, false)
+        set(value) = sp.edit().putBoolean(KEY_CLOUD_CONSENT_GRANTED, value).apply()
 
     /** 首次启动三步引导是否已完成或跳过（默认 false） */
     var onboardingCompleted: Boolean
@@ -60,6 +84,40 @@ class Prefs(ctx: Context) {
         private const val KEY_GEMINI_SAVE = "gemini_key_saved"
         private const val KEY_CLOUD_CONSENT = "cloud_translate_consented"
         private const val KEY_CLOUD_ASR_CONSENT = "cloud_asr_consented"
+        private const val KEY_CLOUD_CONSENT_GRANTED = "cloud_consent_granted"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "french_asr_api_key"
+        private const val ENCRYPTED_PREFIX = "v1:"
+
+        private fun keyStoreKey(): javax.crypto.SecretKey? = runCatching {
+            val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            (store.getKey(KEY_ALIAS, null) ?: KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, KEYSTORE
+            ).apply {
+                init(KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build())
+            }.generateKey()) as javax.crypto.SecretKey
+        }.getOrNull()
+
+        private fun encrypt(value: String): String? = runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, keyStoreKey() ?: error("Keystore unavailable"))
+            ENCRYPTED_PREFIX + Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+                Base64.encodeToString(cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8)), Base64.NO_WRAP)
+        }.getOrNull()
+
+        private fun decrypt(value: String): String = runCatching {
+            val parts = value.removePrefix(ENCRYPTED_PREFIX).split(":", limit = 2)
+            require(parts.size == 2)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, keyStoreKey() ?: error("Keystore unavailable"),
+                GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
+            String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8)
+        }.getOrDefault("")
     }
 }

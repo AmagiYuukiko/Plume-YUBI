@@ -14,11 +14,17 @@ import com.yg.frenchasr.core.MiniJson
  */
 class CloudAsrClient(
     private val apiKeyProvider: () -> String,
-    private val onStatus: ((String) -> Unit)? = null
+    private val onStatus: ((String) -> Unit)? = null,
+    private val cloudConsentProvider: () -> Boolean = { false }
 ) {
 
     fun transcribe(samples: FloatArray, settings: AsrSettings): TranscribeResult {
         if (samples.size < MIN_SAMPLES) return TranscribeResult("", 0L)
+        if (!cloudConsentProvider()) {
+            val message = "云端识别已拒绝：请先在设置中同意将音频发送到云端服务"
+            onStatus?.invoke(message)
+            throw IllegalStateException(message)
+        }
         val key = apiKeyProvider().trim()
         if (key.isEmpty()) {
             onStatus?.invoke("云端识别未填写 Gemini API Key，请前往工作台「翻译与参数」配置")

@@ -1,17 +1,22 @@
-"""Parakeet FR Workbench — FastAPI backend.
+"""Plume 语笔桌面工作台 — FastAPI backend.
 
-CPU-only, sherpa-onnx Parakeet TDT 0.6B v3 (INT8) + Silero VAD.
-Dual-track: rolling preview (partial) + VAD-segment finalization (final).
+本地优先的多模型语音转写 + 翻译工作台：支持 Cohere / Whisper / Qwen3-ASR /
+Canary 等 sherpa-onnx 模型（CPU 推理）+ Silero VAD，双轨草稿/定稿与云端翻译。
+默认仅监听 127.0.0.1；绑定非回环地址时必须设置 `YUBI_WEB_TOKEN`，敏感配置与
+密钥接口通过 `Authorization: Bearer <token>` 或 `X-Yubi-Token` 校验。
 """
 from __future__ import annotations
 
 import asyncio
 import gc
+import hmac
 import io
+import ipaddress
 import json
 import os
 import queue
 import struct
+import sys
 import threading
 import time
 import wave
@@ -22,7 +27,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import psutil
 import sherpa_onnx
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -37,6 +42,67 @@ STATIC_DIR = BASE_DIR / "static"
 
 SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2
+
+# --------------------------------------------------------------------------- #
+# network bind / token auth
+# --------------------------------------------------------------------------- #
+
+YUBI_WEB_TOKEN_ENV = "YUBI_WEB_TOKEN"
+YUBI_WEB_HOST_ENV = "YUBI_WEB_HOST"
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    h = str(host or "").strip().strip("[]").lower()
+    if h in ("", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def bound_host() -> str:
+    env_host = os.environ.get(YUBI_WEB_HOST_ENV, "").strip()
+    if env_host:
+        return env_host
+    argv = sys.argv[1:]
+    for i, arg in enumerate(argv):
+        if arg in ("--host", "-h") and i + 1 < len(argv):
+            return argv[i + 1].strip()
+        if arg.startswith("--host="):
+            return arg.split("=", 1)[1].strip()
+    return "127.0.0.1"
+
+
+def web_token() -> str:
+    return os.environ.get(YUBI_WEB_TOKEN_ENV, "").strip()
+
+
+def _extract_bearer_token(request: Request) -> str:
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.headers.get("x-yubi-token", "").strip()
+
+
+async def require_sensitive_auth(request: Request) -> None:
+    """Protect config/secret endpoints when a token is configured or binding is non-loopback."""
+    expected = web_token()
+    if not expected:
+        if is_loopback_host(bound_host()):
+            return
+        raise HTTPException(
+            status_code=401,
+            detail=f"未授权：非回环监听必须设置 {YUBI_WEB_TOKEN_ENV} 并提供 Bearer token 或 X-Yubi-Token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    supplied = _extract_bearer_token(request)
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="未授权：需要有效的 Authorization: Bearer <token> 或 X-Yubi-Token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 # --------------------------------------------------------------------------- #
 # model registry
@@ -1034,6 +1100,10 @@ async def warmup() -> None:
 
 @app.on_event("startup")
 async def _startup() -> None:
+    if not is_loopback_host(bound_host()) and not web_token():
+        raise RuntimeError(
+            f"拒绝启动：绑定非回环地址 {bound_host()!r} 时必须设置环境变量 {YUBI_WEB_TOKEN_ENV}"
+        )
     asyncio.create_task(warmup())
 
 
@@ -1080,7 +1150,7 @@ async def api_status():
 
 
 @app.get("/api/config")
-async def api_get_config():
+async def api_get_config(_: None = Depends(require_sensitive_auth)):
     return {
         "ok": True,
         "config": asdict(STATE["cfg"]),
@@ -1090,7 +1160,7 @@ async def api_get_config():
 
 
 @app.post("/api/config")
-async def api_set_config(payload: Dict[str, Any]):
+async def api_set_config(payload: Dict[str, Any], _: None = Depends(require_sensitive_auth)):
     model = await apply_config(payload)
     return {"ok": True, "config": asdict(STATE["cfg"]), "model": model, "language": language_payload()}
 
@@ -1115,12 +1185,12 @@ async def api_wasapi_devices():
 
 
 @app.get("/api/secrets")
-async def api_get_secrets():
+async def api_get_secrets(_: None = Depends(require_sensitive_auth)):
     return {"ok": True, **gemini.key_status()}
 
 
 @app.post("/api/secrets")
-async def api_set_secrets(payload: Dict[str, Any]):
+async def api_set_secrets(payload: Dict[str, Any], _: None = Depends(require_sensitive_auth)):
     key = payload.get("gemini_api_key")
     if key is not None and not isinstance(key, str):
         return JSONResponse({"ok": False, "error": "gemini_api_key 必须是字符串"}, status_code=400)
@@ -1129,7 +1199,7 @@ async def api_set_secrets(payload: Dict[str, Any]):
 
 
 @app.post("/api/translate")
-async def api_translate(payload: Dict[str, Any]):
+async def api_translate(payload: Dict[str, Any], _: None = Depends(require_sensitive_auth)):
     text = str(payload.get("text") or "").strip()
     if not text:
         return JSONResponse({"ok": False, "error": "text 不能为空"}, status_code=400)
@@ -1146,7 +1216,7 @@ async def api_translate(payload: Dict[str, Any]):
 
 
 @app.post("/api/translate/test")
-async def api_translate_test(payload: Dict[str, Any] | None = None):
+async def api_translate_test(payload: Dict[str, Any] | None = None, _: None = Depends(require_sensitive_auth)):
     payload = payload or {}
     cfg = STATE["cfg"]
     model = str(payload.get("model") or cfg.gemini_model)

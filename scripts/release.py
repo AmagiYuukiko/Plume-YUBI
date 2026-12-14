@@ -94,11 +94,12 @@ def find_jdk21() -> Optional[Path]:
         except Exception:
             return False
 
-    env_home = os.environ.get("JAVA_HOME", "").strip()
-    if env_home:
-        p = Path(env_home)
-        if is_jdk21(p):
-            return p
+    for env_key in ("YUBI_JDK21_HOME", "JDK21_HOME", "JAVA_HOME"):
+        env_home = os.environ.get(env_key, "").strip()
+        if env_home:
+            p = Path(env_home).expanduser()
+            if is_jdk21(p):
+                return p
 
     sys_name = platform.system()
     if sys_name == "Darwin":
@@ -114,12 +115,15 @@ def find_jdk21() -> Optional[Path]:
         except Exception:
             pass
     elif sys_name == "Windows":
-        candidates = [
-            Path(r"D:\Android\jdk-21"),
+        candidates: List[Path] = []
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            candidates.extend(sorted((Path(local_app) / "Programs" / "Eclipse Adoptium").glob("jdk-21*"), reverse=True))
+        candidates.extend([
             *sorted(Path(r"C:\Program Files\Java").glob("jdk-21*"), reverse=True),
             *sorted(Path(r"C:\Program Files\Eclipse Adoptium").glob("jdk-21*"), reverse=True),
             *sorted(Path(r"C:\Program Files\Amazon Corretto").glob("jdk21*"), reverse=True),
-        ]
+        ])
         for c in candidates:
             if is_jdk21(c):
                 return c
@@ -149,7 +153,7 @@ def find_android_sdk(android_dir: Path) -> Optional[Path]:
                 if p.is_dir():
                     return p
 
-    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+    for env_key in ("YUBI_ANDROID_SDK", "ANDROID_HOME", "ANDROID_SDK_ROOT"):
         val = os.environ.get(env_key, "").strip()
         if val:
             p = Path(val).expanduser()
@@ -165,7 +169,7 @@ def find_android_sdk(android_dir: Path) -> Optional[Path]:
         local_app = os.environ.get("LOCALAPPDATA", "")
         if local_app:
             candidates.append(Path(local_app) / "Android" / "Sdk")
-        candidates.extend([Path(r"D:\Android\Sdk"), home / "AppData" / "Local" / "Android" / "Sdk"])
+        candidates.append(home / "AppData" / "Local" / "Android" / "Sdk")
     else:
         candidates.extend([home / "Android" / "Sdk", Path("/opt/android-sdk")])
 

@@ -87,6 +87,16 @@
                 </LinearLayout>
 
                 <ImageButton
+                    android:id="@+id/btnOverlayTop"
+                    android:layout_width="@dimen/topbar_btn_size"
+                    android:layout_height="@dimen/topbar_btn_size"
+                    android:layout_marginEnd="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="同传悬浮窗"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_overlay" />
+
+                <ImageButton
                     android:id="@+id/btnExportTop"
                     android:layout_width="@dimen/topbar_btn_size"
                     android:layout_height="@dimen/topbar_btn_size"

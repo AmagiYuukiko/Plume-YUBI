@@ -15,17 +15,26 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)   #
 if ([string]::IsNullOrWhiteSpace($LocalModels)) { $LocalModels = Join-Path $root "models" }
 
 function Find-Adb {
-    if ($Adb -and (Test-Path $Adb)) { return $Adb }
-    $cands = @(
-        "D:\Android\Sdk\platform-tools\adb.exe",
-        (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"),
-        "C:\Program Files\i4Tools9\files\adb\adb.exe",
-        (Join-Path $root "download\platform-tools\adb.exe")
-    )
-    foreach ($c in $cands) { if (Test-Path $c) { return $c } }
+    if (-not [string]::IsNullOrWhiteSpace($Adb)) {
+        if (Test-Path $Adb) { return $Adb }
+        throw "指定的 -Adb 路径不存在：$Adb"
+    }
+    $cands = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:ADB_PATH)) { $cands += $env:ADB_PATH }
+    foreach ($sdkEnv in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)) {
+        if (-not [string]::IsNullOrWhiteSpace($sdkEnv)) {
+            $cands += (Join-Path $sdkEnv "platform-tools\adb.exe")
+            $cands += (Join-Path $sdkEnv "platform-tools/adb")
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $cands += (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe")
+    }
+    $cands += (Join-Path $root "download\platform-tools\adb.exe")
+    foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
     $cmd = Get-Command adb -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    throw "找不到 adb.exe，请用 -Adb <路径> 指定（或安装 Android platform-tools）"
+    throw "找不到 adb：请用 -Adb <路径> 指定，或设置环境变量 ADB_PATH / ANDROID_HOME / ANDROID_SDK_ROOT，或安装 Android platform-tools 并加入 PATH。"
 }
 
 # 与 App 内 ModelSpecs 完全一致的目录名与必需文件

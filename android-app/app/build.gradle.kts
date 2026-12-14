@@ -67,13 +67,14 @@ android {
             isDebuggable = true
         }
         release {
-            isMinifyEnabled = false
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                println("[signing] 未检测到有效 release keystore（keystore.properties / YUBI_KEYSTORE_*），release 回退到 debug 签名")
-                signingConfigs.getByName("debug")
-            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // 未配置正式密钥时保持未签名，让 assembleRelease/bundleRelease 明确失败。
+            if (hasReleaseKeystore) signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -96,6 +97,11 @@ android {
         jniLibs {
             useLegacyPackaging = false
             pickFirsts += setOf("lib/arm64-v8a/libonnxruntime.so")
+            // 经 scripts/audit_ort_so.py 审计：libsherpa-onnx-jni.so 不依赖 c-api/cxx-api，安全排除立省 ~5.1 MB
+            excludes += setOf(
+                "lib/arm64-v8a/libsherpa-onnx-c-api.so",
+                "lib/arm64-v8a/libsherpa-onnx-cxx-api.so"
+            )
         }
         resources.excludes += setOf("META-INF/*.kotlin_module", "META-INF/LICENSE*", "META-INF/NOTICE*")
     }
@@ -106,7 +112,7 @@ android {
 
     lint {
         abortOnError = false
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
     }
 }
 
@@ -122,10 +128,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.apache.commons:commons-compress:1.21")
     // 本地离线翻译（OPUS-MT / NLLB 的 ONNX 推理）。
-    // 只引 ai.onnxruntime 的 Java 类，不引 AAR：sherpa-onnx 的 AAR 里已自带
-    // libonnxruntime.so（1.28.x），再引 onnxruntime-android 会撞
-    // DuplicateRelativeFileException: lib/arm64-v8a/libonnxruntime.so。
-    implementation(files("libs/onnxruntime-java-1.32.0.jar"))
+    // 使用与 sherpa-onnx-2.0.3.aar 同一代 ORT 1.28 的 Java 封装 + 对齐符号版本后的 JNI 桥
+    // （由 scripts/align_ort_128.py 生成），直接复用 AAR 内置的单份 libonnxruntime.so（省 ~34.6 MB）。
+    implementation(files("libs/onnxruntime-java-1.28.0.jar"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.0.21")

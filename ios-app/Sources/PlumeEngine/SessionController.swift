@@ -54,6 +54,9 @@ public final class SessionController: ObservableObject {
     private var nextLineSeq: Int = 0
     private var recordingTask: Task<Void, Never>?
     private var diarizationTask: Task<Void, Never>?
+    private var speakerFlushTask: Task<Void, Never>?
+    private var modelGeneration: UInt64 = 0
+    private var diarizerGeneration: UInt64 = 0
 
     private static let sampleRate: Double = 16_000.0
     private static let speechPeakThreshold: Float = 0.015
@@ -73,6 +76,11 @@ public final class SessionController: ObservableObject {
         self.diarizer = diarizer ?? SherpaEngineFactory.makeDiarizerEngine()
         self.captureManager = captureManager ?? AudioCaptureManager()
         self.modelsDirectory = modelsDirectory ?? Self.defaultModelsDirectory()
+        self.captureManager.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleCaptureEvent(event)
+            }
+        }
     }
 
     // MARK: - 录音控制
@@ -97,15 +105,26 @@ public final class SessionController: ObservableObject {
     /// 显式加载当前选中模型（失败时更新 `statusMessage` 与 `isModelLoaded`）。
     @discardableResult
     public func loadModel() async -> Bool {
+        modelGeneration &+= 1
+        let generation = modelGeneration
         let cfg = makeAsrConfig(for: settings)
         do {
             try await engine.load(config: cfg)
+            guard generation == modelGeneration else {
+                return false
+            }
             isModelLoaded = await engine.isLoaded
+            guard generation == modelGeneration else {
+                return false
+            }
             if isModelLoaded {
                 statusMessage = "\(settings.model.short) 已就绪"
             }
             return isModelLoaded
         } catch {
+            guard generation == modelGeneration else {
+                return false
+            }
             isModelLoaded = false
             statusMessage = error.localizedDescription
             return false
@@ -214,9 +233,7 @@ public final class SessionController: ObservableObject {
             )
         }
         if isRecording {
-            Task { @MainActor [weak self] in
-                await self?.flushCurrentUtterance(capturedSide: previousSide)
-            }
+            scheduleSpeakerFlush(capturedSide: previousSide)
         }
     }
 
@@ -243,15 +260,15 @@ public final class SessionController: ObservableObject {
 
         settings = sanitized
         if asrNeedsReload {
+            modelGeneration &+= 1
+            let generation = modelGeneration
             isModelLoaded = false
-            Task { [engine] in
-                await engine.unload()
-            }
+            scheduleAsrUnload(generation: generation)
         }
         if diarizerNeedsReload {
-            Task { [diarizer] in
-                await diarizer.unload()
-            }
+            diarizerGeneration &+= 1
+            let generation = diarizerGeneration
+            scheduleDiarizerUnload(generation: generation)
         }
     }
 
@@ -383,16 +400,76 @@ public final class SessionController: ObservableObject {
         }
     }
 
-    private func stopRecordingInternal() async {
+    private func stopRecordingInternal(finalStatus: String? = nil) async {
         await captureManager.stopCapture()
         isRecording = false
         audioLevel = 0.0
+        let pendingFlush = speakerFlushTask
+        speakerFlushTask = nil
+        await pendingFlush?.value
         await flushCurrentUtterance(capturedSide: activeSpeakerSide)
         setDraft(nil)
         if settings.diarizationEnabled && !lines.isEmpty {
             await performDiarization()
-        } else {
+        } else if finalStatus == nil {
             statusMessage = "已停止录音"
+        }
+        if let finalStatus {
+            statusMessage = finalStatus
+        }
+    }
+
+    private func scheduleSpeakerFlush(capturedSide: SpeakerSide) {
+        let previousTask = speakerFlushTask
+        speakerFlushTask = Task { @MainActor [weak self] in
+            await previousTask?.value
+            guard let self, !Task.isCancelled else { return }
+            await self.flushCurrentUtterance(capturedSide: capturedSide)
+        }
+    }
+
+    private func scheduleAsrUnload(generation: UInt64) {
+        let engine = self.engine
+        Task { @MainActor [weak self] in
+            guard let self, self.modelGeneration == generation else { return }
+            await engine.unload()
+            guard self.modelGeneration == generation else { return }
+            self.isModelLoaded = false
+        }
+    }
+
+    private func scheduleDiarizerUnload(generation: UInt64) {
+        let diarizer = self.diarizer
+        Task { @MainActor [weak self] in
+            guard let self, self.diarizerGeneration == generation else { return }
+            await diarizer.unload()
+            guard self.diarizerGeneration == generation else { return }
+        }
+    }
+
+    private func handleCaptureEvent(_ event: AudioCaptureEvent) {
+        switch event {
+        case .interrupted:
+            guard isRecording else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecording else { return }
+                await self.stopRecordingInternal(finalStatus: "录音被系统中断，已保存当前内容")
+            }
+        case .interruptionEnded(let shouldResume):
+            guard !isRecording else { return }
+            if shouldResume {
+                statusMessage = "系统音频中断结束，可继续录音"
+            }
+        case .routeChanged:
+            if isRecording {
+                statusMessage = "音频输入设备已变化"
+            }
+        case .mediaServicesReset:
+            guard isRecording else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecording else { return }
+                await self.stopRecordingInternal(finalStatus: "系统音频服务已重置，录音已结束")
+            }
         }
     }
 

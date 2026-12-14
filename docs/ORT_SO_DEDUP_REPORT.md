@@ -65,9 +65,20 @@
 
 ---
 
-## 4. 随时复查命令
+## 4. 已落地状态（2026-12-13 实测完成）
+
+路径 A 已完整落地并通过 ELF64 符号与版本审计：
+1. 从 Maven 官方 `com.microsoft.onnxruntime:onnxruntime-android:1.28.0` 提取 `onnxruntime-java-1.28.0.jar` 与 `libonnxruntime4j_jni.so`（同属 ORT 1.28 / `ORT_API_VERSION = 28`）；
+2. 通过 [`scripts/align_ort_128.py`](../scripts/align_ort_128.py) 精确解析 ELF64 `SHT_GNU_verneed`，将唯一一处 `VERS_1.28.0` 及其 SysV `elf_hash` 对齐为 `VERS_1.28.2`；
+3. 删除 34.63 MB 重复的 `libonnxrt_arm2.so`，并在 `build.gradle.kts` 排除未引用的 `libsherpa-onnx-c-api.so` / `libsherpa-onnx-cxx-api.so`（5.08 MB）；
+4. `python3 scripts/audit_ort_so.py` 实测结果：**缺失符号 0 个、版本不匹配 0 个**，全应用统一复用 AAR 内置单份 `libonnxruntime.so`（21.22 MB）。
+
+> **上线前真机门禁**：改完后仍需在真机执行 `python3 scripts/phone_autotest.py --engine local-opus` 验证 ASR + 本地翻译同进程并发推理。
+
+## 5. 随时复查命令
 
 ```bash
+python3 scripts/align_ort_128.py --self-test
 python3 scripts/audit_ort_so.py --self-test
 python3 scripts/audit_ort_so.py
 ```

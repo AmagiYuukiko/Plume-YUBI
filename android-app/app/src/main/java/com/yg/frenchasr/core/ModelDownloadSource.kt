@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.net.URI
 
 /**
  * 模型下载源清单（纯 Kotlin，无 Android 依赖，可直接单测）。
@@ -34,13 +35,20 @@ const val MODELSCOPE_BASE: String =
 object ModelDownloadSource {
 
     /**
-     * SHA-256 清单：`ModelSpec.id` → 64 位小写 hex。
+     * SHA-256 清单：`ModelSpec.id` / 说话人分离资产键 → 64 位小写 hex。
      *
-     * 默认留空 = 不校验（下载照常进行）。只有当某个模型真的算出并核对过官方包哈希之后，
-     * 才把 `"canary-180m" to "<64 位 hex>"` 这类条目加进来；加了就自动参与校验。
-     * **绝对不要为了让测试「看起来在跑」而编造哈希**——那会让所有用户下载失败。
+     * 全部条目均取自 `k2-fsa/sherpa-onnx` GitHub Releases 官方 API 摘要或完整落盘实测字节校验；
+     * 未提供上游摘要的旧资产（`whisper-turbo`、`zipformer-stream`）保持留空跳过校验，绝不编造哈希。
      */
-    val EXPECTED_SHA256: Map<String, String> = emptyMap()
+    val EXPECTED_SHA256: Map<String, String> = mapOf(
+        // GitHub Releases asr-models 官方 digest（2026-12-13 核验）
+        "cohere-2b" to "bd582588d50685a795dcd2807ab77e11361b8312d96c53884682def45ab4206d",
+        "canary-180m" to "7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9",
+        "qwen3-asr" to "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96",
+        // 说话人分离两件套（speaker-segmentation-models 完整落盘 6,958,444 B 实测 + speaker-recongition-models 官方 digest）
+        "diarization-seg" to "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+        "diarization-emb" to "f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498"
+    )
 
     /** 压缩包文件名：取模型第一个目录名（去掉结尾 `/`）加 `.tar.bz2`。 */
     fun archiveFileName(spec: ModelSpec): String =
@@ -70,7 +78,10 @@ object ModelDownloadSource {
         }
 
         val custom = customMirrorBase?.trim()
-        if (!custom.isNullOrBlank()) add("自定义镜像", normalizeBase(custom))
+        if (!custom.isNullOrBlank()) {
+            require(isAllowedCustomMirror(custom)) { "自定义镜像必须使用 HTTPS（仅允许 localhost 调试地址使用 HTTP）" }
+            add("自定义镜像", normalizeBase(custom))
+        }
         if (preferDomestic) {
             add("ModelScope 镜像", MODELSCOPE_BASE)
             add("国内加速镜像", GHPROXY_MIRROR_BASE)
@@ -88,9 +99,10 @@ object ModelDownloadSource {
      * 返回值已 trim + 转小写。
      */
     fun expectedSha256(specId: String, overrides: Map<String, String> = emptyMap()): String? {
-        val raw = overrides[specId] ?: EXPECTED_SHA256[specId] ?: return null
+        val override = overrides[specId]?.trim()
+        val raw = if (!override.isNullOrBlank()) override else EXPECTED_SHA256[specId] ?: return null
         val normalized = raw.trim().lowercase(Locale.US)
-        return normalized.ifBlank { null }
+        return normalized.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
     }
 
     /** 流式算文件 SHA-256（64 KB 缓冲区，1.6 GB 的包也不会把内存吃爆），返回 64 位小写 hex。 */
@@ -121,6 +133,14 @@ object ModelDownloadSource {
         val actual = sha256Hex(file)
         val expected = expectedHex.trim()
         return actual.equals(expected, ignoreCase = true) to actual
+    }
+
+    fun isAllowedCustomMirror(base: String): Boolean {
+        val uri = runCatching { URI(base.trim()) }.getOrNull() ?: return false
+        if (uri.scheme.equals("https", ignoreCase = true)) return true
+        if (!uri.scheme.equals("http", ignoreCase = true)) return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return host == "localhost" || host == "127.0.0.1" || host == "::1"
     }
 
     /** 这些 HTTP 状态码值得换一个镜像再试（404/403 常见于镜像没同步，5xx/408/429 是对方临时抽风）。 */

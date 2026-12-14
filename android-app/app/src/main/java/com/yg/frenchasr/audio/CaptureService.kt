@@ -23,11 +23,12 @@ class CaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "正在实时转写…"
-        startForegroundCompat(text)
-        return START_STICKY
+        val isMediaProjection = intent?.getBooleanExtra(EXTRA_MEDIA_PROJECTION, false) == true
+        startForegroundCompat(text, isMediaProjection)
+        return START_NOT_STICKY
     }
 
-    private fun startForegroundCompat(text: String) {
+    private fun startForegroundCompat(text: String, isMediaProjection: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(CHANNEL_ID, "转写采集", NotificationManager.IMPORTANCE_LOW)
@@ -52,7 +53,12 @@ class CaptureService : Service() {
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            val fgsType = if (isMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(NOTIF_ID, notif, fgsType)
         } else {
             startForeground(NOTIF_ID, notif)
         }
@@ -62,9 +68,12 @@ class CaptureService : Service() {
         private const val CHANNEL_ID = "capture"
         private const val NOTIF_ID = 4201
         const val EXTRA_TEXT = "text"
+        const val EXTRA_MEDIA_PROJECTION = "media_projection"
 
-        fun start(ctx: Context, text: String) {
-            val i = Intent(ctx, CaptureService::class.java).putExtra(EXTRA_TEXT, text)
+        fun start(ctx: Context, text: String, isMediaProjection: Boolean = false) {
+            val i = Intent(ctx, CaptureService::class.java)
+                .putExtra(EXTRA_TEXT, text)
+                .putExtra(EXTRA_MEDIA_PROJECTION, isMediaProjection)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
         }
 

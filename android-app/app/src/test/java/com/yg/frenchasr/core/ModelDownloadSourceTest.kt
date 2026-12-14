@@ -91,6 +91,11 @@ class ModelDownloadSourceTest {
         assertEquals(3, ModelDownloadSource.candidatesFor(ModelSpecs.QWEN, "   ").size)
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun customMirrorMustBeHttpsExceptLocalhost() {
+        ModelDownloadSource.candidatesFor(ModelSpecs.QWEN, "http://mirror.example.com/models")
+    }
+
     @Test
     fun candidatesAreDeduplicatedByUrl() {
         // 自定义镜像填成 GitHub 官方地址时，同一个 URL 只留一条（保留先出现的名字）
@@ -154,9 +159,12 @@ class ModelDownloadSourceTest {
         assertTrue(ModelDownloadSource.EXPECTED_SHA256.values.all { it.length == 64 })
 
         assertNull(ModelDownloadSource.expectedSha256("no-such-model-for-test"))
-        assertEquals("abcdef", ModelDownloadSource.expectedSha256("m1", mapOf("m1" to "  ABCDEF  ")))
+        val validHex = "a".repeat(64)
+        assertEquals(validHex, ModelDownloadSource.expectedSha256("m1", mapOf("m1" to "  ${validHex.uppercase()}  ")))
         // 空白覆盖 = 显式关闭校验
         assertNull(ModelDownloadSource.expectedSha256("m1", mapOf("m1" to "   ")))
+        assertEquals(ModelDownloadSource.EXPECTED_SHA256["qwen3-asr"],
+            ModelDownloadSource.expectedSha256("qwen3-asr", mapOf("qwen3-asr" to "   ")))
         // 没登记哈希时，download 的校验环节会直接放行
         assertTrue(
             ModelDownloadSource.verifySha256(

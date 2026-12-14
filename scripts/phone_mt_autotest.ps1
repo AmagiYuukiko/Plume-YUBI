@@ -15,11 +15,34 @@ param(
     [string]$Model = "cohere-2b",
     [int]$Threads = 4,
     [int]$TimeoutSec = 180,
-    [string]$Serial = ""
+    [string]$Serial = "",
+    [string]$Adb = ""
 )
 
 $ErrorActionPreference = "Stop"
-$adb = "D:\Android\Sdk\platform-tools\adb.exe"
+function Resolve-Adb {
+    if (-not [string]::IsNullOrWhiteSpace($Adb)) {
+        if (Test-Path $Adb) { return $Adb }
+        throw "指定的 -Adb 路径不存在：$Adb"
+    }
+    $cands = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:ADB_PATH)) { $cands += $env:ADB_PATH }
+    foreach ($sdkEnv in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)) {
+        if (-not [string]::IsNullOrWhiteSpace($sdkEnv)) {
+            $cands += (Join-Path $sdkEnv "platform-tools\adb.exe")
+            $cands += (Join-Path $sdkEnv "platform-tools/adb")
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $cands += (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe")
+    }
+    $cands += (Join-Path $PSScriptRoot "..\download\platform-tools\adb.exe")
+    foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+    $cmd = Get-Command adb -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    throw "找不到 adb：请用 -Adb <路径> 指定，或设置环境变量 ADB_PATH / ANDROID_HOME / ANDROID_SDK_ROOT，或安装 Android platform-tools 并加入 PATH。"
+}
+$adb = Resolve-Adb
 $tmp = Join-Path $PSScriptRoot "..\logs\adbtmp"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $env:TMP = (Resolve-Path $tmp).Path

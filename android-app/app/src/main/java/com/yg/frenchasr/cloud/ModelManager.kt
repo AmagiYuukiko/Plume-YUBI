@@ -1,6 +1,9 @@
 package com.yg.frenchasr.cloud
 
 import android.content.Context
+import com.yg.frenchasr.core.DiarizationDownload
+import com.yg.frenchasr.core.DiarizationDownloadProgress
+import com.yg.frenchasr.core.DiarizationModels
 import com.yg.frenchasr.core.Fmt
 import com.yg.frenchasr.core.GITHUB_BASE
 import com.yg.frenchasr.core.MirrorCandidate
@@ -178,9 +181,11 @@ class ModelManager(private val ctx: Context) {
                     }
 
                     val expected = ModelDownloadSource.expectedSha256(spec.id, overrides)
-                    if (!expected.isNullOrBlank()) {
-                        onProgress(target.length(), target.length(), "", "校验 SHA256…")
+                    if (expected.isNullOrBlank()) {
+                        target.delete()
+                        throw IOException("拒绝自动解压：模型 ${spec.id} 没有内置 SHA-256，请显式提供有效哈希")
                     }
+                    onProgress(target.length(), target.length(), "", "校验 SHA256…")
                     val check = ModelDownloadSource.verifySha256(target, expected)
                     if (!check.first) {
                         val actual = check.second
@@ -323,6 +328,168 @@ class ModelManager(private val ctx: Context) {
 
     /** 用户从电脑拷完模型后，重新扫描（这里只是重新读盘状态，不需要缓存） */
     fun rescan(): List<Status> = allStatus()
+
+    // ──────────────────── 说话人分离两件套一键下载（Pyannote + 3D-Speaker） ────────────────────
+
+    class DiarizationJob(private val task: (DiarizationJob) -> Unit) {
+        private val cancelled = AtomicBoolean(false)
+        private var thread: Thread? = null
+
+        fun start(): DiarizationJob {
+            thread = Thread({ if (!cancelled.get()) task(this@DiarizationJob) }, "diarization-dl").apply {
+                isDaemon = true
+                start()
+            }
+            return this
+        }
+
+        fun cancel() {
+            cancelled.set(true)
+            thread?.interrupt()
+        }
+
+        fun isCancelled(): Boolean = cancelled.get()
+    }
+
+    /** 清理已安装的说话人分离模型与残留 `.part` 文件（不触碰其他 ASR 模型）。 */
+    fun deleteDiarization(): Boolean = DiarizationDownload.cleanInstalled(root)
+
+    /**
+     * 一键顺序下载说话人分离两件套到 `models/diarization/`：
+     *  1. Pyannote 分段压缩包（~7 MB）→ SHA-256 校验 → 解压；
+     *  2. 3D-Speaker 声纹 `.onnx`（~38 MB）→ SHA-256 校验 → 直接落盘。
+     */
+    fun downloadDiarization(
+        preferChinaMirrors: Boolean = true,
+        onProgress: (DiarizationDownloadProgress) -> Unit,
+        onDone: (ok: Boolean, msg: String) -> Unit
+    ): DiarizationJob {
+        val plans = DiarizationDownload.buildPlan(
+            customMirrorBase = customMirrorBase,
+            preferChinaMirrors = preferChinaMirrors,
+            sha256Overrides = sha256Overrides
+        )
+        val dir = DiarizationDownload.targetDir(root)
+
+        return DiarizationJob { job ->
+            var ok = false
+            var msg = ""
+            try {
+                dir.mkdirs()
+                var cancelled = false
+
+                for ((stepIdx, plan) in plans.withIndex()) {
+                    if (job.isCancelled()) {
+                        cancelled = true
+                        break
+                    }
+                    // 该项若已就绪可直接跳过，方便半路重来
+                    val target = DiarizationDownload.targetFile(root, plan)
+                    val part = DiarizationDownload.partFile(root, plan)
+                    val alreadyReady = if (plan.needsExtract) {
+                        val segDir = File(dir, DiarizationModels.SEG_DIR)
+                        File(segDir, "model.onnx").let { it.isFile && it.length() > 0L } ||
+                            File(segDir, "model.int8.onnx").let { it.isFile && it.length() > 0L }
+                    } else {
+                        target.isFile && target.length() > 0L
+                    }
+                    if (alreadyReady) {
+                        onProgress(DiarizationDownload.progressFor(plans, stepIdx, 1L, 1L, "已就绪，跳过"))
+                        continue
+                    }
+
+                    var finished = false
+                    val failures = ArrayList<String>()
+                    var mirrorTag: String? = null
+
+                    for (candidate in plan.candidates) {
+                        if (job.isCancelled()) {
+                            cancelled = true
+                            break
+                        }
+                        val existing = if (part.exists()) part.length() else 0L
+                        onProgress(DiarizationDownload.progressFor(plans, stepIdx, existing, 0L, "连接 ${candidate.name}…"))
+                        try {
+                            val allowResume = mirrorTag == null || mirrorTag == candidate.name
+                            val res = fetchResumable(
+                                candidate = candidate,
+                                part = part,
+                                allowResume = allowResume,
+                                onProgress = { dl, total, speed, stage ->
+                                    val label = if (speed.isNotBlank()) "$stage · $speed" else stage
+                                    onProgress(DiarizationDownload.progressFor(plans, stepIdx, dl, total, label))
+                                },
+                                isCancelled = { job.isCancelled() }
+                            )
+                            if (res == Fetch.DONE) {
+                                finished = true
+                                mirrorTag = candidate.name
+                                break
+                            }
+                            cancelled = true
+                            break
+                        } catch (t: Throwable) {
+                            if (job.isCancelled()) {
+                                cancelled = true
+                                break
+                            }
+                            val code = (t as? HttpStatusException)?.code
+                            if (code != null && !ModelDownloadSource.isRetryableHttpStatus(code)) throw t
+                            failures += "${candidate.name}：${t.message ?: t.javaClass.simpleName}"
+                        }
+                    }
+
+                    if (cancelled) break
+                    if (!finished) {
+                        throw IOException(
+                            "${plan.label}下载失败：${failures.joinToString("；").ifBlank { "无可用镜像" }}"
+                        )
+                    }
+
+                    if (target.exists() && !target.delete()) {
+                        throw IOException("无法覆盖旧文件：${target.name}")
+                    }
+                    if (!part.renameTo(target)) {
+                        throw IOException("重命名失败：${part.name}")
+                    }
+
+                    if (plan.expectedSha256.isNullOrBlank()) {
+                        target.delete()
+                        throw IOException("拒绝自动解压：${plan.label} 没有内置 SHA-256，请显式提供有效哈希")
+                    }
+                    onProgress(DiarizationDownload.progressFor(plans, stepIdx, target.length(), target.length(), "校验 SHA256…"))
+                    val check = ModelDownloadSource.verifySha256(target, plan.expectedSha256)
+                    if (!check.first) {
+                        target.delete()
+                        throw IOException(
+                            "${plan.label} SHA256 校验失败：期望 ${plan.expectedSha256.orEmpty().take(12)}…，实际 ${check.second.take(12)}…"
+                        )
+                    }
+
+                    if (plan.needsExtract) {
+                        onProgress(DiarizationDownload.progressFor(plans, stepIdx, target.length(), target.length(), "解压中…"))
+                        TarBz2.extract(target, dir)
+                        target.delete()
+                    }
+                }
+
+                if (cancelled) {
+                    msg = "已取消下载（进度已保留，下次可续传）"
+                } else {
+                    val resolved = DiarizationModels.resolve(root)
+                    ok = resolved != null
+                    msg = if (ok) "说话人分离模型已就绪（Pyannote + 3D-Speaker）" else "下载完成但未检测到完整模型文件"
+                }
+            } catch (t: Throwable) {
+                msg = if (job.isCancelled()) {
+                    "已取消下载（进度已保留，下次可续传）"
+                } else {
+                    t.message ?: t.javaClass.simpleName
+                }
+            }
+            onDone(ok, msg)
+        }
+    }
 
     companion object {
         /** 兼容旧代码：等价于 [GITHUB_BASE]，只作为「首选直连」地址。 */

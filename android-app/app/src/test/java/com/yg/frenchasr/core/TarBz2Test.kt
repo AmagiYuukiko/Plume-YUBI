@@ -4,7 +4,9 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -50,5 +52,24 @@ class TarBz2Test {
         assertEquals("{\"a\":1}", File(dest, "tokenizer/vocab.json").readText())
         assertTrue(seen.contains("encoder.int8.onnx"))
         assertTrue(!File(dest, "sherpa-onnx-test-model").exists() || File(dest, "sherpa-onnx-test-model").isDirectory)
+    }
+
+    @Test
+    fun rejectsTraversalAndCleansPreviouslyExtractedFiles() {
+        val archive = File(tmp.root, "slip.tar.bz2")
+        BZip2CompressorOutputStream(archive.outputStream()).use { bz ->
+            TarArchiveOutputStream(bz).use { tar ->
+                fun add(name: String, value: String) {
+                    val e = TarArchiveEntry(name).apply { size = value.length.toLong() }
+                    tar.putArchiveEntry(e); tar.write(value.toByteArray()); tar.closeArchiveEntry()
+                }
+                add("top/good.txt", "good")
+                add("top/../../evil.txt", "evil")
+            }
+        }
+        val dest = tmp.newFolder("slip-dest")
+        try { TarBz2.extract(archive, dest); fail("应拒绝路径穿越") } catch (_: Exception) { }
+        assertFalse(File(dest, "good.txt").exists())
+        assertFalse(File(tmp.root, "evil.txt").exists())
     }
 }

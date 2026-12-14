@@ -1,11 +1,43 @@
 # 下载 Android SDK 三件套（platform-tools / build-tools 34.0.0 / platforms;android-35）
 # 不用 cmdline-tools + sdkmanager：dl.google.com 单连接只有 ~150KB/s，改走本地多连接下载器。
+param(
+    [string]$Root = "",          # 项目根目录（默认脚本所在目录的上一级）
+    [string]$Sdk = "",           # Android SDK 目录；默认 ANDROID_HOME / ANDROID_SDK_ROOT / <root>\android-sdk
+    [string]$Python = ""         # Python 解释器；默认 YUBI_PYTHON 或 <root>\.venv\Scripts\python.exe 或 PATH
+)
+
 $ErrorActionPreference = "Stop"
-$root = "D:\harness installed apps\parakeet-fr-workbench"
+if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Split-Path -Parent $PSScriptRoot }
+$root = (Resolve-Path $Root).Path
 $dl   = Join-Path $root "download"
-$sdk  = "D:\Android\Sdk"
-$py   = Join-Path $root ".venv\Scripts\python.exe"
-New-Item -ItemType Directory -Force -Path $sdk, "$sdk\build-tools", "$sdk\platforms" | Out-Null
+
+if ([string]::IsNullOrWhiteSpace($Sdk)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) { $Sdk = $env:ANDROID_HOME }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:ANDROID_SDK_ROOT)) { $Sdk = $env:ANDROID_SDK_ROOT }
+    else { $Sdk = Join-Path $root "android-sdk" }
+}
+$sdk = $Sdk
+
+if ([string]::IsNullOrWhiteSpace($Python)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:YUBI_PYTHON)) { $Python = $env:YUBI_PYTHON }
+    else {
+        $venvPy = Join-Path $root ".venv\Scripts\python.exe"
+        if (Test-Path $venvPy) { $Python = $venvPy }
+        else {
+            $cmd = Get-Command python -ErrorAction SilentlyContinue
+            if (-not $cmd) { $cmd = Get-Command py -ErrorAction SilentlyContinue }
+            if ($cmd) { $Python = $cmd.Source }
+        }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($Python) -or -not (Test-Path $Python)) {
+    throw "找不到 Python 解释器：请用 -Python <路径> 指定，或设置环境变量 YUBI_PYTHON，或安装 Python 并加入 PATH。"
+}
+$py = $Python
+$dlScript = Join-Path $PSScriptRoot "_dl2.py"
+if (-not (Test-Path $dlScript)) { throw "找不到下载脚本：$dlScript" }
+$dlDir = Split-Path -Parent $dlScript
+New-Item -ItemType Directory -Force -Path $sdk, "$sdk\build-tools", "$sdk\platforms", $dl | Out-Null
 
 $items = @(
     @{ name = "platform-tools"; url = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"; zip = "platform-tools.zip"; target = "$sdk\platform-tools" },
@@ -17,7 +49,7 @@ foreach ($it in $items) {
     $zipPath = Join-Path $dl $it.zip
     Write-Host "== 下载 $($it.name) =="
     if (-not (Test-Path $zipPath)) {
-        & $py (Join-Path $root "scripts\_dl2.py") $it.url $zipPath --conns 16
+        & $py $dlScript $it.url $zipPath --conns 16
     }
 }
 

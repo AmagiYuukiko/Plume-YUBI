@@ -57,6 +57,14 @@ public enum AudioCaptureError: Error, LocalizedError, Sendable {
     }
 }
 
+/// 系统音频会话事件（供上层暂停/恢复/结束录音）。
+public enum AudioCaptureEvent: Equatable, Sendable {
+    case interrupted
+    case interruptionEnded(shouldResume: Bool)
+    case routeChanged
+    case mediaServicesReset
+}
+
 /// 音频采集与离线文件解码抽象（方便 SessionController 与单测解耦）。
 public protocol AudioCaptureProtocol: Sendable {
     var isCapturing: Bool { get async }
@@ -69,6 +77,12 @@ public protocol AudioCaptureProtocol: Sendable {
     func stopCapture() async
 
     func decodeFile(at url: URL) async throws -> DecodedAudioFile
+
+    func setEventHandler(_ handler: (@Sendable (AudioCaptureEvent) -> Void)?)
+}
+
+public extension AudioCaptureProtocol {
+    func setEventHandler(_ handler: (@Sendable (AudioCaptureEvent) -> Void)?) {}
 }
 
 /// 基于 `AVAudioEngine`（实时采集）与 `AVAudioFile`（离线解码）的音频管理器，
@@ -77,19 +91,38 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
 
     public static let targetSampleRate: Int = 16_000
 
+    private enum CaptureState {
+        case idle
+        case starting(UInt64)
+        case running
+    }
+
     private let lock = NSLock()
-    private var capturing: Bool = false
+    private var state: CaptureState = .idle
+    private var nextStartToken: UInt64 = 0
+    private var cancelStarting: Bool = false
+    private var eventHandler: (@Sendable (AudioCaptureEvent) -> Void)?
 
     #if canImport(AVFoundation)
     private var engine: AVAudioEngine?
+    #endif
+    #if os(iOS)
+    private var sessionObservers: [NSObjectProtocol] = []
     #endif
 
     public init() {}
 
     public var isCapturing: Bool {
         get async {
-            lock.withLock { capturing }
+            lock.withLock {
+                if case .running = state { return true }
+                return false
+            }
         }
+    }
+
+    public func setEventHandler(_ handler: (@Sendable (AudioCaptureEvent) -> Void)?) {
+        lock.withLock { eventHandler = handler }
     }
 
     public func startCapture(
@@ -97,20 +130,59 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
         onLevel: (@Sendable (AudioLevelEvent) -> Void)? = nil
     ) async throws {
         #if canImport(AVFoundation)
-        let already = lock.withLock { capturing }
-        if already {
+        let startToken: UInt64 = try lock.withLock {
+            if case .idle = state {
+                nextStartToken &+= 1
+                cancelStarting = false
+                state = .starting(nextStartToken)
+                return nextStartToken
+            }
             throw AudioCaptureError.alreadyRunning
+        }
+
+        var didCommit = false
+        var sessionActivated = false
+        #if os(iOS)
+        var localObservers: [NSObjectProtocol] = []
+        #endif
+        defer {
+            if !didCommit {
+                lock.withLock {
+                    if case .starting(let activeToken) = state, activeToken == startToken {
+                        state = .idle
+                        cancelStarting = false
+                    }
+                }
+                #if os(iOS)
+                if !localObservers.isEmpty {
+                    let center = NotificationCenter.default
+                    for observer in localObservers {
+                        center.removeObserver(observer)
+                    }
+                }
+                if sessionActivated {
+                    try? AVAudioSession.sharedInstance().setActive(
+                        false,
+                        options: [.notifyOthersOnDeactivation]
+                    )
+                }
+                #endif
+            }
         }
 
         #if os(iOS)
         let granted = await requestRecordPermission()
+        try ensureStartNotCancelled(token: startToken)
         guard granted else {
             throw AudioCaptureError.permissionDenied
         }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: [])
         try session.setActive(true, options: [])
+        sessionActivated = true
         #endif
+
+        try ensureStartNotCancelled(token: startToken)
 
         let audioEngine = AVAudioEngine()
         let inputNode = audioEngine.inputNode
@@ -136,6 +208,10 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
             onSamples16k(mono16k)
         }
 
+        #if os(iOS)
+        localObservers = makeSessionObservers()
+        #endif
+
         do {
             audioEngine.prepare()
             try audioEngine.start()
@@ -144,10 +220,29 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
             throw AudioCaptureError.engineStartFailed(error.localizedDescription)
         }
 
-        lock.withLock {
+        let committed: Bool = lock.withLock {
+            guard case .starting(let activeToken) = state,
+                  activeToken == startToken,
+                  !cancelStarting else {
+                return false
+            }
             self.engine = audioEngine
-            self.capturing = true
+            state = .running
+            cancelStarting = false
+            #if os(iOS)
+            self.sessionObservers = localObservers
+            #endif
+            return true
         }
+        guard committed else {
+            inputNode.removeTap(onBus: 0)
+            audioEngine.stop()
+            throw AudioCaptureError.engineStartFailed("启动已取消")
+        }
+        didCommit = true
+        #if os(iOS)
+        localObservers = []
+        #endif
         #else
         throw AudioCaptureError.avFoundationUnavailable
         #endif
@@ -156,11 +251,21 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
     public func stopCapture() async {
         #if canImport(AVFoundation)
         let activeEngine: AVAudioEngine? = lock.withLock {
-            let e = self.engine
-            self.engine = nil
-            self.capturing = false
-            return e
+            switch state {
+            case .starting:
+                cancelStarting = true
+                return nil
+            case .running, .idle:
+                cancelStarting = false
+                let e = self.engine
+                self.engine = nil
+                state = .idle
+                return e
+            }
         }
+        #if os(iOS)
+        unregisterSessionObservers()
+        #endif
         if let activeEngine {
             activeEngine.inputNode.removeTap(onBus: 0)
             activeEngine.stop()
@@ -169,7 +274,10 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         #endif
         #else
-        lock.withLock { self.capturing = false }
+        lock.withLock {
+            state = .idle
+            cancelStarting = false
+        }
         #endif
     }
 
@@ -289,6 +397,102 @@ public final class AudioCaptureManager: AudioCaptureProtocol, @unchecked Sendabl
 
         return resampler.process(mono)
     }
+
+    private func ensureStartNotCancelled(token: UInt64) throws {
+        let cancelled: Bool = lock.withLock {
+            if case .starting(let activeToken) = state, activeToken == token {
+                return cancelStarting
+            }
+            return true
+        }
+        if cancelled {
+            throw AudioCaptureError.engineStartFailed("启动已取消")
+        }
+    }
+
+    private func emitEvent(_ event: AudioCaptureEvent) {
+        let handler = lock.withLock { eventHandler }
+        handler?(event)
+    }
+
+    #if os(iOS)
+    private func makeSessionObservers() -> [NSObjectProtocol] {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        var observers: [NSObjectProtocol] = []
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                self?.handleInterruption(notification)
+            }
+        )
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                self?.handleRouteChange(notification)
+            }
+        )
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.mediaServicesWereResetNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                self?.handleMediaServicesReset(notification)
+            }
+        )
+        return observers
+    }
+
+    private func unregisterSessionObservers() {
+        let observers: [NSObjectProtocol] = lock.withLock {
+            let current = sessionObservers
+            sessionObservers = []
+            return current
+        }
+        guard !observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+    }
+
+    private func handleInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
+            return
+        }
+        switch type {
+        case .began:
+            emitEvent(.interrupted)
+        case .ended:
+            let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+            emitEvent(.interruptionEnded(shouldResume: options.contains(.shouldResume)))
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(_ notification: Notification) {
+        emitEvent(.routeChanged)
+    }
+
+    private func handleMediaServicesReset(_ notification: Notification) {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.stopCapture()
+            self.emitEvent(.mediaServicesReset)
+        }
+    }
+    #endif
 
     #if os(iOS)
     private func requestRecordPermission() async -> Bool {
